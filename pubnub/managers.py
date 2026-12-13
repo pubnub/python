@@ -60,16 +60,22 @@ class ReconnectionManager:
         connection in time to send a heartbeat. Every wait gets its own jitter.
         """
         with self._delay_lock:
-            wait = retry_wait(self._pubnub.config, self._policy_delay())
+            delay = self._policy_delay()
+            wait = retry_wait(self._pubnub.config, delay)
             self._delay_waited += wait
-            self._timer_interval = wait + retry_jitter()
+            if wait < delay:
+                self._timer_interval = wait + retry_jitter()
+            else:
+                self._timer_interval = self._policy_delay(with_jitter=True)
 
-    def _policy_delay(self):
+    def _policy_delay(self, with_jitter=False):
         policy = self._pubnub.config.reconnect_policy
         interval = self._pubnub.config.reconnection_interval
         if policy == PNReconnectionPolicy.LINEAR:
-            return LinearDelay.base(self._connection_errors, delay=interval)
-        return ExponentialDelay.base(
+            delay = LinearDelay.calculate if with_jitter else LinearDelay.base
+            return delay(self._connection_errors, delay=interval)
+        delay = ExponentialDelay.calculate if with_jitter else ExponentialDelay.base
+        return delay(
             self._connection_errors,
             minimum_delay=interval,
             maximum_delay=self._pubnub.config.maximum_reconnection_interval

@@ -387,7 +387,13 @@ class HeartbeatDelayedEffect(Effect):
         return attempts > self.max_retry_attempts
 
     def calculate_reconnection_delay(self, attempts):
-        return self._policy_delay(attempts) + retry_jitter()
+        if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
+            delay = ExponentialDelay.calculate(
+                attempts, minimum_delay=self.interval, maximum_delay=self.maximum_interval)
+        else:
+            delay = LinearDelay.calculate(attempts, delay=self.interval)
+
+        return delay
 
     def _policy_delay(self, attempts):
         if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
@@ -419,7 +425,7 @@ class HeartbeatDelayedEffect(Effect):
         wait = retry_wait(self.pubnub.config, delay)
         waited = 0
         while True:
-            jittered_wait = wait + retry_jitter()
+            jittered_wait = wait + retry_jitter() if wait < delay else self.calculate_reconnection_delay(attempt)
             self.logger.warning(f'Will retry to Heartbeat in {jittered_wait}s')
             await asyncio.sleep(jittered_wait)
             waited += wait

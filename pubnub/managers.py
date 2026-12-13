@@ -140,7 +140,8 @@ def retry_wait(config, delay):
 
 
 def retry_jitter():
-    return round(random.random(), 3)  # noqa: S311 retry jitter, not security
+    # Retry jitter, not security.
+    return round(random.random(), 3)  # nosec B311  # noqa: S311
 
 
 class LinearDelay:

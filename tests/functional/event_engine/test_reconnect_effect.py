@@ -1,8 +1,10 @@
-from unittest.mock import patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from pubnub.enums import PNReconnectionPolicy
 from pubnub.event_engine.effects import ReconnectEffect, HeartbeatDelayedEffect
-from pubnub.event_engine.models import invocations
+from pubnub.event_engine.models import events, invocations
+from pubnub.exceptions import PubNubAsyncioException
 from pubnub.event_engine.models.states import UnsubscribedState
 from pubnub.event_engine.statemachine import StateMachine
 from pubnub.managers import LinearDelay, ExponentialDelay
@@ -14,6 +16,8 @@ class FakeConfig:
         self.reconnection_interval = None
         self.maximum_reconnection_interval = None
         self.maximum_reconnection_retries = None
+        self.enable_presence_heartbeat = False
+        self.heartbeat_interval = 280
         for key, value in kwargs.items():
             setattr(self, key, value)
 
@@ -168,3 +172,70 @@ class TestHeartbeatDelayedEffectShouldGiveUp:
         effect = make_reconnect_effect(HeartbeatDelayedEffect, maximum_reconnection_retries=20)
         assert effect._should_give_up(ExponentialDelay.MAX_RETRIES + 1) is False
         assert effect._should_give_up(21) is True
+
+
+# ---------------------------------------------------------------------------
+# HeartbeatDelayedEffect.heartbeat
+# ---------------------------------------------------------------------------
+
+class TestHeartbeatDelayedEffectHeartbeat:
+    def run_heartbeat(self, attempt, responses, **config_kwargs):
+        """Run one delayed heartbeat with the given responses and return its waits and the events it triggered."""
+        effect = make_reconnect_effect(HeartbeatDelayedEffect, **config_kwargs)
+        effect.event_engine = MagicMock()
+        effect.invocation = invocations.HeartbeatDelayedHeartbeatInvocation(
+            channels=['ch'], groups=[], attempts=attempt, reason=None)
+        sleep = AsyncMock()
+        request = MagicMock()
+        request.channels.return_value = request
+        request.channel_groups.return_value = request
+        request.cancellation_event.return_value = request
+        remaining = iter(responses)
+        # A callable, because a mock raises an exception instance that is listed in side_effect.
+        request.future = AsyncMock(side_effect=lambda: next(remaining))
+
+        with patch('pubnub.event_engine.effects.asyncio.sleep', sleep), \
+                patch('pubnub.event_engine.effects.Heartbeat', return_value=request), \
+                patch('pubnub.managers.random.random', return_value=0.0):
+            asyncio.run(effect.heartbeat(channels=['ch'], groups=[], attempt=attempt, stop_event=asyncio.Event()))
+
+        waits = [call.args[0] for call in sleep.await_args_list]
+        triggered = [call.args[0] for call in effect.event_engine.trigger.call_args_list]
+        return waits, triggered
+
+    @staticmethod
+    def failure():
+        return PubNubAsyncioException(result=None, status=None)
+
+    @staticmethod
+    def success():
+        return MagicMock(status=MagicMock(error=False))
+
+    def test_delay_longer_than_heartbeat_interval_is_split(self):
+        waits, triggered = self.run_heartbeat(
+            4, [self.failure()] * 4, enable_presence_heartbeat=True, heartbeat_interval=10)
+        assert waits == [8.0, 8.0, 8.0, 8.0]
+        assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
+        assert triggered[0].attempt == 4
+
+    def test_heartbeat_success_ends_the_delay(self):
+        waits, triggered = self.run_heartbeat(
+            4, [self.failure(), self.success()], enable_presence_heartbeat=True, heartbeat_interval=10)
+        assert waits == [8.0, 8.0]
+        assert [type(event) for event in triggered] == [events.HeartbeatSuccessEvent]
+
+    def test_delay_not_longer_than_heartbeat_interval_is_kept(self):
+        waits, triggered = self.run_heartbeat(
+            2, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10)
+        assert waits == [8.0]
+        assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
+
+    def test_lower_maximum_reconnection_interval_wins(self):
+        waits, _ = self.run_heartbeat(4, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10,
+                                      maximum_reconnection_interval=5)
+        assert waits == [5.0]
+
+    def test_heartbeat_disabled_keeps_policy_delay(self):
+        waits, triggered = self.run_heartbeat(4, [self.failure()], heartbeat_interval=10)
+        assert waits == [32.0]
+        assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]

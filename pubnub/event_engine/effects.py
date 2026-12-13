@@ -13,7 +13,7 @@ from pubnub.pubnub import PubNub
 from pubnub.event_engine.models import events, invocations
 from pubnub.models.consumer.common import PNStatus
 from pubnub.workers import BaseMessageWorker
-from pubnub.managers import LinearDelay, ExponentialDelay
+from pubnub.managers import LinearDelay, ExponentialDelay, polls_per_delay
 
 
 class Effect:
@@ -413,12 +413,22 @@ class HeartbeatDelayedEffect(Effect):
         channels = list(filter(lambda ch: not ch.endswith('-pnpres'), self.invocation.channels))
         groups = list(filter(lambda gr: not gr.endswith('-pnpres'), self.invocation.groups))
 
-        request = Heartbeat(self.pubnub).channels(channels).channel_groups(groups).cancellation_event(stop_event)
+        # While presence heartbeats are enabled, a delay longer than the heartbeat interval is split into equal waits
+        # with a heartbeat after each, so one is sent within a heartbeat interval of the connection coming back.
+        # Only the last failure of a delay is reported, so the number of attempts until give up does not change.
         delay = self.calculate_reconnection_delay(attempt)
-        self.logger.warning(f'Will retry to Heartbeat in {delay}s')
-        await asyncio.sleep(delay)
+        polls = polls_per_delay(self.pubnub.config, delay)
+        wait = delay / polls
+        for polls_left in reversed(range(polls)):
+            self.logger.warning(f'Will retry to Heartbeat in {wait}s')
+            await asyncio.sleep(wait)
 
-        response = await request.future()
+            request = Heartbeat(self.pubnub).channels(channels).channel_groups(groups).cancellation_event(stop_event)
+            response = await request.future()
+            failed = isinstance(response, PubNubAsyncioException) or (response.status and response.status.error)
+            if not failed or polls_left == 0 or stop_event.is_set():
+                break
+
         if isinstance(response, PubNubAsyncioException):
             self.logger.warning(f'Heartbeat failed: {str(response)}')
             reason = response.status.error_data if response.status and response.status.error_data else str(response)

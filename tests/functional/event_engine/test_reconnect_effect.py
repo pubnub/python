@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 from pubnub.enums import PNReconnectionPolicy
 from pubnub.event_engine.effects import ReconnectEffect, HeartbeatDelayedEffect
 from pubnub.event_engine.models import events, invocations
@@ -179,7 +181,7 @@ class TestHeartbeatDelayedEffectShouldGiveUp:
 # ---------------------------------------------------------------------------
 
 class TestHeartbeatDelayedEffectHeartbeat:
-    def run_heartbeat(self, attempt, responses, **config_kwargs):
+    async def run_heartbeat(self, attempt, responses, **config_kwargs):
         """Run one delayed heartbeat with the given responses and return its waits and the events it triggered."""
         effect = make_reconnect_effect(HeartbeatDelayedEffect, **config_kwargs)
         effect.event_engine = MagicMock()
@@ -197,7 +199,7 @@ class TestHeartbeatDelayedEffectHeartbeat:
         with patch('pubnub.event_engine.effects.asyncio.sleep', sleep), \
                 patch('pubnub.event_engine.effects.Heartbeat', return_value=request), \
                 patch('pubnub.managers.random.random', return_value=0.0):
-            asyncio.run(effect.heartbeat(channels=['ch'], groups=[], attempt=attempt, stop_event=asyncio.Event()))
+            await effect.heartbeat(channels=['ch'], groups=[], attempt=attempt, stop_event=asyncio.Event())
 
         waits = [call.args[0] for call in sleep.await_args_list]
         triggered = [call.args[0] for call in effect.event_engine.trigger.call_args_list]
@@ -211,31 +213,36 @@ class TestHeartbeatDelayedEffectHeartbeat:
     def success():
         return MagicMock(status=MagicMock(error=False))
 
-    def test_delay_longer_than_heartbeat_interval_is_split(self):
-        waits, triggered = self.run_heartbeat(
+    @pytest.mark.asyncio
+    async def test_delay_longer_than_heartbeat_interval_is_split(self):
+        waits, triggered = await self.run_heartbeat(
             4, [self.failure()] * 4, enable_presence_heartbeat=True, heartbeat_interval=10)
         assert waits == [8.0, 8.0, 8.0, 8.0]
         assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
         assert triggered[0].attempt == 4
 
-    def test_heartbeat_success_ends_the_delay(self):
-        waits, triggered = self.run_heartbeat(
+    @pytest.mark.asyncio
+    async def test_heartbeat_success_ends_the_delay(self):
+        waits, triggered = await self.run_heartbeat(
             4, [self.failure(), self.success()], enable_presence_heartbeat=True, heartbeat_interval=10)
         assert waits == [8.0, 8.0]
         assert [type(event) for event in triggered] == [events.HeartbeatSuccessEvent]
 
-    def test_delay_not_longer_than_heartbeat_interval_is_kept(self):
-        waits, triggered = self.run_heartbeat(
+    @pytest.mark.asyncio
+    async def test_delay_not_longer_than_heartbeat_interval_is_kept(self):
+        waits, triggered = await self.run_heartbeat(
             2, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10)
         assert waits == [8.0]
         assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
 
-    def test_lower_maximum_reconnection_interval_wins(self):
-        waits, _ = self.run_heartbeat(4, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10,
+    @pytest.mark.asyncio
+    async def test_lower_maximum_reconnection_interval_wins(self):
+        waits, _ = await self.run_heartbeat(4, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10,
                                       maximum_reconnection_interval=5)
         assert waits == [5.0]
 
-    def test_heartbeat_disabled_keeps_policy_delay(self):
-        waits, triggered = self.run_heartbeat(4, [self.failure()], heartbeat_interval=10)
+    @pytest.mark.asyncio
+    async def test_heartbeat_disabled_keeps_policy_delay(self):
+        waits, triggered = await self.run_heartbeat(4, [self.failure()], heartbeat_interval=10)
         assert waits == [32.0]
         assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]

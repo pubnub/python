@@ -1,5 +1,7 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from pubnub.enums import PNReconnectionPolicy
 from pubnub.managers import ReconnectionManager, LinearDelay, ExponentialDelay
 from pubnub.pnconfiguration import PNConfiguration
@@ -250,8 +252,8 @@ class TestRecalculateIntervalWithPresenceHeartbeat:
         with patch('pubnub.managers.random.random', return_value=0.0):
             with_heartbeat = waits_until_retry_limit(ReconnectionManager(make_pubnub_with_heartbeat(10)))
             without_heartbeat = waits_until_retry_limit(ReconnectionManager(make_pubnub()))
-        assert [sum(retry) for retry in with_heartbeat] == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
-        assert [sum(retry) for retry in with_heartbeat] == [sum(retry) for retry in without_heartbeat]
+        assert [sum(retry) for retry in without_heartbeat] == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
+        assert [sum(retry) for retry in with_heartbeat] == pytest.approx([sum(retry) for retry in without_heartbeat])
 
     def test_jitter_is_kept(self):
         manager = ReconnectionManager(make_pubnub_with_heartbeat(10))

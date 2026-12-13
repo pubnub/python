@@ -356,6 +356,20 @@ class TestRecalculateIntervalWithPresenceHeartbeat:
                 polls += 1
                 assert polls < 40
 
+    def test_every_failed_poll_counts_when_the_delay_is_not_capped(self):
+        # As without this cap, also when a start_polling() on another thread resets the waited time before the
+        # failed poll is counted.
+        for pubnub in (make_pubnub(), make_pubnub_with_heartbeat(10, maximum_reconnection_interval=5)):
+            manager = ReconnectionManager(pubnub)
+            polls = 0
+            while not manager._retry_limit_reached():
+                manager._recalculate_interval()
+                manager._reset_delay()
+                manager._register_failed_poll()
+                polls += 1
+                assert polls < 40
+            assert polls == ExponentialDelay.MAX_RETRIES + 1
+
 
 # ---------------------------------------------------------------------------
 # NativeReconnectionManager time polls

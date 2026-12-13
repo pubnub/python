@@ -86,9 +86,14 @@ class ReconnectionManager:
             self._delay_waited = 0
 
     def _register_failed_poll(self):
-        """Count a failed poll towards the retry limit once the waits of the current delay add up to it."""
+        """Count a failed poll towards the retry limit once the waits of the current delay add up to it.
+
+        A delay that is waited in one piece is over after its poll, whatever the waited time holds, so that every
+        failed poll counts when the wait is not capped.
+        """
         with self._delay_lock:
-            if self._delay_waited >= self._policy_delay():
+            delay = self._policy_delay()
+            if retry_wait(self._pubnub.config, delay) >= delay or self._delay_waited >= delay:
                 self._delay_waited = 0
                 self._connection_errors += 1
 

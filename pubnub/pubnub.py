@@ -269,11 +269,11 @@ class NativeReconnectionManager(ReconnectionManager):
         elif self._pubnub.config.reconnect_policy == PNReconnectionPolicy.EXPONENTIAL:
             logger.debug("reconnect interval increment at: %s" % utils.datetime_now())
             self.stop_heartbeat_timer()
-            self._connection_errors += 1
+            self._register_failed_poll()
             self._register_heartbeat_timer()
         elif self._pubnub.config.reconnect_policy == PNReconnectionPolicy.LINEAR:
             self.stop_heartbeat_timer()
-            self._connection_errors += 1
+            self._register_failed_poll()
             self._register_heartbeat_timer()
 
     def start_polling(self):
@@ -290,6 +290,7 @@ class NativeReconnectionManager(ReconnectionManager):
             return
 
         logger.debug("reconnection manager start at: %s" % utils.datetime_now())
+        self._reset_delay()
         self._register_heartbeat_timer()
 
     def stop_heartbeat_timer(self):

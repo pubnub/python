@@ -331,7 +331,7 @@ class AsyncioReconnectionManager(ReconnectionManager):
                 break
             except Exception:
                 logger.debug("reconnect interval increment at: %s" % utils.datetime_now())
-                self._connection_errors += 1
+                self._register_failed_poll()
 
     def start_polling(self):
         """Start the reconnection polling process."""
@@ -339,6 +339,7 @@ class AsyncioReconnectionManager(ReconnectionManager):
             logger.warning("reconnection policy is disabled, please handle reconnection manually.")
             return
 
+        self._reset_delay()
         self._task = asyncio.ensure_future(self._register_heartbeat_timer())
 
     def stop_polling(self):

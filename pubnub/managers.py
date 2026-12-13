@@ -3,6 +3,7 @@ from abc import abstractmethod, ABCMeta
 
 import base64
 import binascii
+import math
 import random
 
 from cbor2 import loads
@@ -43,22 +44,42 @@ class ReconnectionManager:
         self._timer = None
         self._timer_interval = None
         self._connection_errors = 0
+        self._polls_left_in_delay = 0
 
     def set_reconnection_listener(self, reconnection_callback):
         assert isinstance(reconnection_callback, ReconnectionCallback)
         self._callback = reconnection_callback
 
     def _recalculate_interval(self):
+        """Set the wait before the next time poll.
+
+        The reconnection policy decides the delay. While presence heartbeats are enabled, a delay longer than the
+        heartbeat interval is split into equal polls, so the client notices a restored connection within one
+        heartbeat interval. The failed polls of one delay count as one failure towards the retry limit.
+        """
+        if self._polls_left_in_delay == 0:
+            delay = self._policy_delay()
+            self._polls_left_in_delay = polls_per_delay(self._pubnub.config, delay)
+            self._timer_interval = delay / self._polls_left_in_delay
+        self._polls_left_in_delay -= 1
+
+    def _policy_delay(self):
         policy = self._pubnub.config.reconnect_policy
         interval = self._pubnub.config.reconnection_interval
         if policy == PNReconnectionPolicy.LINEAR:
-            self._timer_interval = LinearDelay.calculate(self._connection_errors, delay=interval)
-        else:
-            self._timer_interval = ExponentialDelay.calculate(
-                self._connection_errors,
-                minimum_delay=interval,
-                maximum_delay=self._pubnub.config.maximum_reconnection_interval
-            )
+            return LinearDelay.calculate(self._connection_errors, delay=interval)
+        return ExponentialDelay.calculate(
+            self._connection_errors,
+            minimum_delay=interval,
+            maximum_delay=self._pubnub.config.maximum_reconnection_interval
+        )
+
+    def _reset_delay(self):
+        self._polls_left_in_delay = 0
+
+    def _register_failed_poll(self):
+        if self._polls_left_in_delay == 0:
+            self._connection_errors += 1
 
     def _retry_limit_reached(self):
         user_limit = self._pubnub.config.maximum_reconnection_retries
@@ -83,6 +104,17 @@ class ReconnectionManager:
         if self._timer is not None:
             self._timer.stop()
             self._timer = None
+
+
+def polls_per_delay(config, delay):
+    """Return how many equal polls split a retry delay, so that no wait is longer than the heartbeat interval.
+
+    A delay is split only while presence heartbeats are enabled.
+    """
+    heartbeat_interval = config.heartbeat_interval
+    if config.enable_presence_heartbeat is not True or not heartbeat_interval or heartbeat_interval <= 0:
+        return 1
+    return max(1, math.ceil(delay / heartbeat_interval))
 
 
 class LinearDelay:

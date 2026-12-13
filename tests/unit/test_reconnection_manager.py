@@ -1,4 +1,4 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -6,6 +6,7 @@ from pubnub.enums import PNReconnectionPolicy
 from pubnub.managers import ReconnectionManager, LinearDelay, ExponentialDelay
 from pubnub.pnconfiguration import PNConfiguration
 from pubnub.pubnub import NativeReconnectionManager, PubNub
+from pubnub.pubnub_asyncio import AsyncioReconnectionManager
 
 
 def make_pubnub(**overrides):
@@ -236,31 +237,70 @@ class TestRetryLimitReached:
 # ReconnectionManager with presence heartbeats enabled
 # ---------------------------------------------------------------------------
 
-class TestRecalculateIntervalWithPresenceHeartbeat:
-    def test_wait_never_exceeds_heartbeat_interval(self):
-        manager = ReconnectionManager(make_pubnub_with_heartbeat(10))
-        waits = waits_until_retry_limit(manager)
-        assert max(wait for retry in waits for wait in retry) <= 10
+DEFAULT_DELAYS = [2, 4, 8, 16, 32, 64, 128]
 
-    def test_delay_longer_than_heartbeat_interval_is_split_into_equal_polls(self):
+
+class TestRecalculateIntervalWithPresenceHeartbeat:
+    def test_waits_are_one_heartbeat_interval_plus_jitter(self):
+        # 7 divides none of the delays, and the jitter is the real one.
+        waits = waits_until_retry_limit(ReconnectionManager(make_pubnub_with_heartbeat(7)))
+        for delay, retry in zip(DEFAULT_DELAYS, waits):
+            for wait in retry:
+                assert min(delay, 7) <= wait <= min(delay, 7) + 1
+        assert len({wait for retry in waits[3:] for wait in retry}) > 1
+
+    def test_delay_longer_than_heartbeat_interval_is_polled_once_per_interval(self):
         manager = ReconnectionManager(make_pubnub_with_heartbeat(10))
         with patch('pubnub.managers.random.random', return_value=0.0):
             waits = waits_until_retry_limit(manager)
-        assert waits[:5] == [[2.0], [4.0], [8.0], [8.0, 8.0], [8.0, 8.0, 8.0, 8.0]]
+        assert waits == [[2.0], [4.0], [8.0], [10.0] * 2, [10.0] * 4, [10.0] * 7, [10.0] * 13]
 
-    def test_time_and_retries_until_the_limit_are_unchanged(self):
+    def test_delay_that_is_not_a_multiple_of_the_interval_is_rounded_up(self):
+        manager = ReconnectionManager(make_pubnub_with_heartbeat(7))
         with patch('pubnub.managers.random.random', return_value=0.0):
-            with_heartbeat = waits_until_retry_limit(ReconnectionManager(make_pubnub_with_heartbeat(10)))
-            without_heartbeat = waits_until_retry_limit(ReconnectionManager(make_pubnub()))
-        assert [sum(retry) for retry in without_heartbeat] == [2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0]
-        assert [sum(retry) for retry in with_heartbeat] == pytest.approx([sum(retry) for retry in without_heartbeat])
+            waits = waits_until_retry_limit(manager)
+        assert [sum(retry) for retry in waits] == [2, 4, 14, 21, 35, 70, 133]
 
-    def test_jitter_is_kept(self):
+    def test_retries_until_the_limit_are_unchanged(self):
+        with_heartbeat = waits_until_retry_limit(ReconnectionManager(make_pubnub_with_heartbeat(10)))
+        without_heartbeat = waits_until_retry_limit(ReconnectionManager(make_pubnub()))
+        assert len(with_heartbeat) == len(without_heartbeat) == ExponentialDelay.MAX_RETRIES + 1
+
+    def test_every_wait_gets_its_own_jitter(self):
         manager = ReconnectionManager(make_pubnub_with_heartbeat(10))
         manager._connection_errors = 3
-        with patch('pubnub.managers.random.random', return_value=0.5):
+        with patch('pubnub.managers.random.random', side_effect=[0.1, 0.7]):
             manager._recalculate_interval()
-        assert manager._timer_interval == 8.25
+            first = manager._timer_interval
+            manager._register_failed_poll()
+            manager._recalculate_interval()
+        assert (first, manager._timer_interval) == (10.1, 10.7)
+        assert manager._connection_errors == 3
+
+    def test_unlimited_retries_keep_polling_once_per_heartbeat_interval(self):
+        manager = ReconnectionManager(make_pubnub_with_heartbeat(10, maximum_reconnection_retries=-1))
+        waits = []
+        for _ in range(200):
+            manager._recalculate_interval()
+            waits.append(manager._timer_interval)
+            manager._register_failed_poll()
+        assert all(10 <= wait <= 11 for wait in waits[3:])
+
+    def test_heartbeat_interval_below_the_floor_waits_the_floor(self):
+        for heartbeat_interval in (0.1, 1):
+            manager = ReconnectionManager(make_pubnub_with_heartbeat(heartbeat_interval))
+            with patch('pubnub.managers.random.random', return_value=0.0):
+                waits = waits_until_retry_limit(manager)
+            assert {wait for retry in waits for wait in retry} == {2.0}
+            assert sum(len(retry) for retry in waits) == 127
+
+    def test_any_truthy_enable_presence_heartbeat_counts_as_enabled(self):
+        manager = ReconnectionManager(make_pubnub_with_heartbeat(10))
+        manager._pubnub.config.enable_presence_heartbeat = 1
+        manager._connection_errors = 3
+        with patch('pubnub.managers.random.random', return_value=0.0):
+            manager._recalculate_interval()
+        assert manager._timer_interval == 10.0
 
     def test_heartbeat_disabled_keeps_policy_delay(self):
         pubnub = make_pubnub()
@@ -290,18 +330,31 @@ class TestRecalculateIntervalWithPresenceHeartbeat:
             waits = waits_until_retry_limit(manager)
         assert waits == [[2.0], [4.0], [5.0], [5.0], [5.0], [5.0], [5.0]]
 
-    def test_linear_interval_longer_than_heartbeat_interval_is_split(self):
+    def test_linear_interval_longer_than_heartbeat_interval_is_polled_once_per_interval(self):
         manager = ReconnectionManager(make_pubnub_with_heartbeat(
             10, reconnect_policy=PNReconnectionPolicy.LINEAR, reconnection_interval=25))
-        with patch('pubnub.managers.random.random', return_value=0.5):
-            manager._recalculate_interval()
-        assert manager._timer_interval == 8.5
+        with patch('pubnub.managers.random.random', return_value=0.0):
+            waits = waits_until_retry_limit(manager)
+        assert waits == [[10.0, 10.0, 10.0]] * (LinearDelay.MAX_RETRIES + 1)
 
     def test_linear_default_interval_is_unchanged(self):
         manager = ReconnectionManager(make_pubnub_with_heartbeat(10, reconnect_policy=PNReconnectionPolicy.LINEAR))
         with patch('pubnub.managers.random.random', return_value=0.0):
             waits = waits_until_retry_limit(manager)
         assert waits == [[2.0]] * (LinearDelay.MAX_RETRIES + 1)
+
+    def test_retry_limit_is_reached_whatever_the_waited_time_holds(self):
+        # A start_polling() on another thread can reset the waited time between a wait and its failed poll.
+        for stale in (-1, 0, 5, 10 ** 6):
+            manager = ReconnectionManager(make_pubnub_with_heartbeat(10))
+            polls = 0
+            while not manager._retry_limit_reached():
+                manager._recalculate_interval()
+                if polls < 5:
+                    manager._delay_waited = stale
+                manager._register_failed_poll()
+                polls += 1
+                assert polls < 40
 
 
 # ---------------------------------------------------------------------------
@@ -324,10 +377,8 @@ class FakeTimer:
 
 
 class TestNativeReconnectionManagerPolling:
-    def poll_until_network_returns(self, pubnub, outage):
-        """Run the time polls of an outage on a fake clock and return when each poll was made."""
-        manager = NativeReconnectionManager(pubnub)
-        manager._callback = MagicMock()
+    def poll(self, manager, outage=float('inf')):
+        """Run the time polls on a fake clock until the client reconnects or gives up. Return when each was made."""
         failure, success = MagicMock(), MagicMock()
         failure.is_error.return_value = True
         success.is_error.return_value = False
@@ -337,40 +388,97 @@ class TestNativeReconnectionManagerPolling:
 
         with patch('pubnub.pubnub.threading.Timer', FakeTimer), \
                 patch('pubnub.managers.random.random', return_value=0.0), \
-                patch.object(pubnub, 'time') as time_endpoint:
+                patch.object(manager._pubnub, 'time') as time_endpoint:
             time_endpoint.return_value.pn_async.side_effect = lambda callback: callback(
                 None, failure if clock < outage else success)
             manager.start_polling()
-            while not manager._callback.on_reconnect.called:
+            while FakeTimer.created:
                 timer = FakeTimer.created.pop()
                 assert FakeTimer.created == []
                 clock += timer.interval
                 poll_times.append(clock)
                 timer.function()
 
-        return manager, poll_times
+        return poll_times
+
+    def make_manager(self, pubnub):
+        manager = NativeReconnectionManager(pubnub)
+        manager._callback = MagicMock()
+        return manager
 
     def test_reconnects_within_one_heartbeat_interval_after_network_returns(self):
         for outage in (10, 18, 35, 100):
-            manager, poll_times = self.poll_until_network_returns(make_pubnub_with_heartbeat(10), outage)
+            manager = self.make_manager(make_pubnub_with_heartbeat(10))
+            poll_times = self.poll(manager, outage)
             assert poll_times[-1] - outage <= 10
             manager._callback.on_reconnect.assert_called_once()
 
     def test_polls_follow_policy_when_heartbeat_disabled(self):
-        _, poll_times = self.poll_until_network_returns(make_pubnub(), 35)
+        poll_times = self.poll(self.make_manager(make_pubnub()), 35)
         assert poll_times == [2.0, 6.0, 14.0, 30.0, 62.0]
 
     def test_polls_with_heartbeat_enabled(self):
-        _, poll_times = self.poll_until_network_returns(make_pubnub_with_heartbeat(10), 35)
-        assert poll_times == [2.0, 6.0, 14.0, 22.0, 30.0, 38.0]
+        poll_times = self.poll(self.make_manager(make_pubnub_with_heartbeat(10)), 35)
+        assert poll_times == [2.0, 6.0, 14.0, 24.0, 34.0, 44.0]
+
+    def test_gives_up_after_the_delays_of_the_policy(self):
+        manager = self.make_manager(make_pubnub_with_heartbeat(10))
+        poll_times = self.poll(manager)
+        assert len(poll_times) == 29
+        assert poll_times[-1] == 274.0
+        manager._callback.on_reconnect.assert_not_called()
 
     def test_next_outage_starts_a_new_delay(self):
-        pubnub = make_pubnub_with_heartbeat(10)
-        manager, _ = self.poll_until_network_returns(pubnub, 20)
-        assert manager._polls_left_in_delay > 0
+        # The first outage ends 3 seconds into a 4-second delay. The next one must wait that delay in full.
+        manager = self.make_manager(make_pubnub_with_heartbeat(3))
+        assert self.poll(manager, 4) == [2.0, 5.0]
+        assert len(self.poll(manager)) == 87
 
-        FakeTimer.created = []
-        with patch('pubnub.pubnub.threading.Timer', FakeTimer), \
+
+# ---------------------------------------------------------------------------
+# AsyncioReconnectionManager time polls
+# ---------------------------------------------------------------------------
+
+class TestAsyncioReconnectionManagerPolling:
+    def make_manager(self, heartbeat_interval, time_results):
+        """Return a manager whose time calls raise or return the given results, then raise for ever."""
+        pubnub = MagicMock()
+        pubnub.config = PNConfiguration()
+        pubnub.config.enable_presence_heartbeat = True
+        pubnub.config.set_presence_timeout_with_custom_interval(30, heartbeat_interval)
+        results = iter(time_results)
+
+        def time_call():
+            result = next(results, ConnectionError())
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        pubnub.time.return_value.future = AsyncMock(side_effect=time_call)
+        manager = AsyncioReconnectionManager(pubnub)
+        manager._callback = MagicMock()
+        return manager
+
+    async def poll(self, manager):
+        sleep = AsyncMock()
+        with patch('pubnub.pubnub_asyncio.asyncio.sleep', sleep), \
                 patch('pubnub.managers.random.random', return_value=0.0):
             manager.start_polling()
-        assert FakeTimer.created[0].interval == 4.0
+            await manager._task
+        return [call.args[0] for call in sleep.await_args_list]
+
+    @pytest.mark.asyncio
+    async def test_failed_polls_of_one_delay_count_as_one_failure(self):
+        manager = self.make_manager(10, [])
+        waits = await self.poll(manager)
+        assert waits == [2.0, 4.0, 8.0] + [10.0] * 26
+        assert manager._connection_errors == ExponentialDelay.MAX_RETRIES + 1
+        manager._pubnub._subscription_manager._listener_manager.announce_status.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_next_outage_starts_a_new_delay(self):
+        # The first outage ends 3 seconds into a 4-second delay. The next one must wait that delay in full.
+        manager = self.make_manager(3, [ConnectionError(), MagicMock()])
+        assert await self.poll(manager) == [2.0, 3.0]
+        manager._callback.on_reconnect.assert_called_once()
+        assert len(await self.poll(manager)) == 87

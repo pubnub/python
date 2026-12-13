@@ -1,4 +1,5 @@
 import asyncio
+import random
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -181,7 +182,7 @@ class TestHeartbeatDelayedEffectShouldGiveUp:
 # ---------------------------------------------------------------------------
 
 class TestHeartbeatDelayedEffectHeartbeat:
-    async def run_heartbeat(self, attempt, responses, **config_kwargs):
+    async def run_heartbeat(self, attempt, responses, jitter=0.0, stop_on_request=None, **config_kwargs):
         """Run one delayed heartbeat with the given responses and return its waits and the events it triggered."""
         effect = make_reconnect_effect(HeartbeatDelayedEffect, **config_kwargs)
         effect.event_engine = MagicMock()
@@ -192,14 +193,22 @@ class TestHeartbeatDelayedEffectHeartbeat:
         request.channels.return_value = request
         request.channel_groups.return_value = request
         request.cancellation_event.return_value = request
+        stop_event = asyncio.Event()
         remaining = iter(responses)
-        # A callable, because a mock raises an exception instance that is listed in side_effect.
-        request.future = AsyncMock(side_effect=lambda: next(remaining))
 
+        # A callable, because a mock raises an exception instance that is listed in side_effect.
+        def respond():
+            if request.future.await_count == stop_on_request:
+                stop_event.set()
+            return next(remaining)
+
+        request.future = AsyncMock(side_effect=respond)
+
+        jitter_patch = {'wraps': random.random} if jitter is None else {'return_value': jitter}
         with patch('pubnub.event_engine.effects.asyncio.sleep', sleep), \
                 patch('pubnub.event_engine.effects.Heartbeat', return_value=request), \
-                patch('pubnub.managers.random.random', return_value=0.0):
-            await effect.heartbeat(channels=['ch'], groups=[], attempt=attempt, stop_event=asyncio.Event())
+                patch('pubnub.managers.random.random', **jitter_patch):
+            await effect.heartbeat(channels=['ch'], groups=[], attempt=attempt, stop_event=stop_event)
 
         waits = [call.args[0] for call in sleep.await_args_list]
         triggered = [call.args[0] for call in effect.event_engine.trigger.call_args_list]
@@ -214,31 +223,58 @@ class TestHeartbeatDelayedEffectHeartbeat:
         return MagicMock(status=MagicMock(error=False))
 
     @pytest.mark.asyncio
-    async def test_delay_longer_than_heartbeat_interval_is_split(self):
+    async def test_delay_longer_than_heartbeat_interval_retries_once_per_interval(self):
         waits, triggered = await self.run_heartbeat(
             4, [self.failure()] * 4, enable_presence_heartbeat=True, heartbeat_interval=10)
-        assert waits == [8.0, 8.0, 8.0, 8.0]
+        assert waits == [10.0, 10.0, 10.0, 10.0]
         assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
         assert triggered[0].attempt == 4
+
+    @pytest.mark.asyncio
+    async def test_waits_are_one_heartbeat_interval_plus_jitter(self):
+        # 7 does not divide the 16-second delay, and the jitter is the real one.
+        waits, _ = await self.run_heartbeat(
+            3, [self.failure()] * 3, jitter=None, enable_presence_heartbeat=True, heartbeat_interval=7)
+        assert len(waits) == 3
+        assert all(7 <= wait <= 8 for wait in waits)
+        assert len(set(waits)) > 1
 
     @pytest.mark.asyncio
     async def test_heartbeat_success_ends_the_delay(self):
         waits, triggered = await self.run_heartbeat(
             4, [self.failure(), self.success()], enable_presence_heartbeat=True, heartbeat_interval=10)
-        assert waits == [8.0, 8.0]
+        assert waits == [10.0, 10.0]
         assert [type(event) for event in triggered] == [events.HeartbeatSuccessEvent]
+
+    @pytest.mark.asyncio
+    async def test_stopped_effect_makes_no_further_retry(self):
+        waits, _ = await self.run_heartbeat(
+            4, [self.failure()] * 4, stop_on_request=1, enable_presence_heartbeat=True, heartbeat_interval=10)
+        assert waits == [10.0]
 
     @pytest.mark.asyncio
     async def test_delay_not_longer_than_heartbeat_interval_is_kept(self):
         waits, triggered = await self.run_heartbeat(
-            2, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10)
-        assert waits == [8.0]
+            2, [self.failure()], jitter=0.5, enable_presence_heartbeat=True, heartbeat_interval=10)
+        assert waits == [8.5]
         assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
+
+    @pytest.mark.asyncio
+    async def test_heartbeat_interval_below_the_floor_waits_the_floor(self):
+        waits, _ = await self.run_heartbeat(
+            2, [self.failure()] * 4, enable_presence_heartbeat=True, heartbeat_interval=0.1)
+        assert waits == [2.0, 2.0, 2.0, 2.0]
+
+    @pytest.mark.asyncio
+    async def test_any_truthy_enable_presence_heartbeat_counts_as_enabled(self):
+        waits, _ = await self.run_heartbeat(
+            3, [self.failure()] * 2, enable_presence_heartbeat=1, heartbeat_interval=10)
+        assert waits == [10.0, 10.0]
 
     @pytest.mark.asyncio
     async def test_lower_maximum_reconnection_interval_wins(self):
         waits, _ = await self.run_heartbeat(4, [self.failure()], enable_presence_heartbeat=True, heartbeat_interval=10,
-                                      maximum_reconnection_interval=5)
+                                            maximum_reconnection_interval=5)
         assert waits == [5.0]
 
     @pytest.mark.asyncio

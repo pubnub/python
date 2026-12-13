@@ -13,7 +13,7 @@ from pubnub.pubnub import PubNub
 from pubnub.event_engine.models import events, invocations
 from pubnub.models.consumer.common import PNStatus
 from pubnub.workers import BaseMessageWorker
-from pubnub.managers import LinearDelay, ExponentialDelay, polls_per_delay
+from pubnub.managers import LinearDelay, ExponentialDelay, retry_jitter, retry_wait
 
 
 class Effect:
@@ -387,13 +387,12 @@ class HeartbeatDelayedEffect(Effect):
         return attempts > self.max_retry_attempts
 
     def calculate_reconnection_delay(self, attempts):
-        if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
-            delay = ExponentialDelay.calculate(
-                attempts, minimum_delay=self.interval, maximum_delay=self.maximum_interval)
-        else:
-            delay = LinearDelay.calculate(attempts, delay=self.interval)
+        return self._policy_delay(attempts) + retry_jitter()
 
-        return delay
+    def _policy_delay(self, attempts):
+        if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
+            return ExponentialDelay.base(attempts, minimum_delay=self.interval, maximum_delay=self.maximum_interval)
+        return LinearDelay.base(attempts, delay=self.interval)
 
     def run(self):
         if self._should_give_up(self.invocation.attempts):
@@ -413,20 +412,22 @@ class HeartbeatDelayedEffect(Effect):
         channels = list(filter(lambda ch: not ch.endswith('-pnpres'), self.invocation.channels))
         groups = list(filter(lambda gr: not gr.endswith('-pnpres'), self.invocation.groups))
 
-        # While presence heartbeats are enabled, a delay longer than the heartbeat interval is split into equal waits
-        # with a heartbeat after each, so one is sent within a heartbeat interval of the connection coming back.
-        # Only the last failure of a delay is reported, so the number of attempts until give up does not change.
-        delay = self.calculate_reconnection_delay(attempt)
-        polls = polls_per_delay(self.pubnub.config, delay)
-        wait = delay / polls
-        for polls_left in reversed(range(polls)):
-            self.logger.warning(f'Will retry to Heartbeat in {wait}s')
-            await asyncio.sleep(wait)
+        # While presence heartbeats are enabled, the heartbeat is retried at least once per heartbeat interval during
+        # a longer delay (see retry_wait), so one is sent soon after the connection is back. Only the failure that
+        # completes the delay is reported, so the number of attempts until give up does not change.
+        delay = self._policy_delay(attempt)
+        wait = retry_wait(self.pubnub.config, delay)
+        waited = 0
+        while True:
+            jittered_wait = wait + retry_jitter()
+            self.logger.warning(f'Will retry to Heartbeat in {jittered_wait}s')
+            await asyncio.sleep(jittered_wait)
+            waited += wait
 
             request = Heartbeat(self.pubnub).channels(channels).channel_groups(groups).cancellation_event(stop_event)
             response = await request.future()
             failed = isinstance(response, PubNubAsyncioException) or (response.status and response.status.error)
-            if not failed or polls_left == 0 or stop_event.is_set():
+            if not failed or waited >= delay or stop_event.is_set():
                 break
 
         if isinstance(response, PubNubAsyncioException):

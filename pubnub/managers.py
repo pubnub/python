@@ -3,8 +3,8 @@ from abc import abstractmethod, ABCMeta
 
 import base64
 import binascii
-import math
 import random
+import threading
 
 from cbor2 import loads
 
@@ -44,7 +44,9 @@ class ReconnectionManager:
         self._timer = None
         self._timer_interval = None
         self._connection_errors = 0
-        self._polls_left_in_delay = 0
+        self._delay_waited = 0
+        # start_polling() and the time poll callbacks run on different threads in the native client.
+        self._delay_lock = threading.Lock()
 
     def set_reconnection_listener(self, reconnection_callback):
         assert isinstance(reconnection_callback, ReconnectionCallback)
@@ -53,33 +55,36 @@ class ReconnectionManager:
     def _recalculate_interval(self):
         """Set the wait before the next time poll.
 
-        The reconnection policy decides the delay. While presence heartbeats are enabled, a delay longer than the
-        heartbeat interval is split into equal polls, so the client notices a restored connection within one
-        heartbeat interval. The failed polls of one delay count as one failure towards the retry limit.
+        The reconnection policy decides the delay. While presence heartbeats are enabled, the client polls at
+        least once per heartbeat interval during a longer delay (see retry_wait), so it notices a restored
+        connection in time to send a heartbeat. Every wait gets its own jitter.
         """
-        if self._polls_left_in_delay == 0:
-            delay = self._policy_delay()
-            self._polls_left_in_delay = polls_per_delay(self._pubnub.config, delay)
-            self._timer_interval = delay / self._polls_left_in_delay
-        self._polls_left_in_delay -= 1
+        with self._delay_lock:
+            wait = retry_wait(self._pubnub.config, self._policy_delay())
+            self._delay_waited += wait
+            self._timer_interval = wait + retry_jitter()
 
     def _policy_delay(self):
         policy = self._pubnub.config.reconnect_policy
         interval = self._pubnub.config.reconnection_interval
         if policy == PNReconnectionPolicy.LINEAR:
-            return LinearDelay.calculate(self._connection_errors, delay=interval)
-        return ExponentialDelay.calculate(
+            return LinearDelay.base(self._connection_errors, delay=interval)
+        return ExponentialDelay.base(
             self._connection_errors,
             minimum_delay=interval,
             maximum_delay=self._pubnub.config.maximum_reconnection_interval
         )
 
     def _reset_delay(self):
-        self._polls_left_in_delay = 0
+        with self._delay_lock:
+            self._delay_waited = 0
 
     def _register_failed_poll(self):
-        if self._polls_left_in_delay == 0:
-            self._connection_errors += 1
+        """Count a failed poll towards the retry limit once the waits of the current delay add up to it."""
+        with self._delay_lock:
+            if self._delay_waited >= self._policy_delay():
+                self._delay_waited = 0
+                self._connection_errors += 1
 
     def _retry_limit_reached(self):
         user_limit = self._pubnub.config.maximum_reconnection_retries
@@ -106,15 +111,25 @@ class ReconnectionManager:
             self._timer = None
 
 
-def polls_per_delay(config, delay):
-    """Return how many equal polls split a retry delay, so that no wait is longer than the heartbeat interval.
+MIN_CAPPED_RETRY_WAIT = 2
 
-    A delay is split only while presence heartbeats are enabled.
+
+def retry_wait(config, delay):
+    """Return the wait, without jitter, before the next retry of a delay of the reconnection policy.
+
+    While presence heartbeats are enabled, the wait is at most one heartbeat interval, so that a retry is made in
+    time for a heartbeat once the connection is back. A heartbeat interval shorter than MIN_CAPPED_RETRY_WAIT
+    counts as that long: the retries of many clients must not get faster than the first delay of the default
+    policy. The caller repeats the wait until the waits add up to the delay, and only then counts a failure.
     """
     heartbeat_interval = config.heartbeat_interval
-    if config.enable_presence_heartbeat is not True or not heartbeat_interval or heartbeat_interval <= 0:
-        return 1
-    return max(1, math.ceil(delay / heartbeat_interval))
+    if not config.enable_presence_heartbeat or not heartbeat_interval or heartbeat_interval <= 0:
+        return delay
+    return min(delay, max(heartbeat_interval, MIN_CAPPED_RETRY_WAIT))
+
+
+def retry_jitter():
+    return round(random.random(), 3)  # noqa: S311 retry jitter, not security
 
 
 class LinearDelay:
@@ -122,9 +137,12 @@ class LinearDelay:
     MAX_RETRIES = 10
 
     @classmethod
+    def base(cls, attempt: int, delay=None):
+        return delay if delay is not None else cls.INTERVAL
+
+    @classmethod
     def calculate(cls, attempt: int, delay=None):
-        base = delay if delay is not None else cls.INTERVAL
-        return base + round(random.random(), 3)  # noqa: S311 retry jitter, not security
+        return cls.base(attempt, delay) + retry_jitter()
 
 
 class ExponentialDelay:
@@ -134,10 +152,14 @@ class ExponentialDelay:
     MAX_BACKOFF = 150
 
     @classmethod
-    def calculate(cls, attempt: int, minimum_delay=None, maximum_delay=None) -> float:
+    def base(cls, attempt: int, minimum_delay=None, maximum_delay=None):
         min_delay = minimum_delay if minimum_delay is not None else cls.MIN_DELAY
         max_backoff = maximum_delay if maximum_delay is not None else cls.MAX_BACKOFF
-        return min(max_backoff, min_delay * (2 ** attempt)) + round(random.random(), 3)  # noqa: S311
+        return min(max_backoff, min_delay * (2 ** attempt))
+
+    @classmethod
+    def calculate(cls, attempt: int, minimum_delay=None, maximum_delay=None) -> float:
+        return cls.base(attempt, minimum_delay, maximum_delay) + retry_jitter()
 
 
 class StateManager:

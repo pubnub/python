@@ -1,3 +1,5 @@
+import warnings
+
 import pytest
 from Cryptodome.Cipher import AES
 
@@ -369,25 +371,118 @@ class TestPNConfigurationPresence:
         assert config.heartbeat_interval == 90
         assert config.heartbeat_default_values is False
 
-    def test_presence_timeout_property_readonly(self):
-        """Test that presence_timeout property behavior."""
+    def test_presence_timeout_assignment_applies(self):
         config = PNConfiguration()
+        config.presence_timeout = 20
 
-        # The property has a getter but assignment goes through __setattr__
-        # which allows setting any attribute
-        config.presence_timeout = 999
-        # The property getter still returns the internal _presence_timeout
+        assert config.presence_timeout == 20
+        assert config.heartbeat_interval == 9
+        assert config.heartbeat_default_values is False
+        assert config.enable_presence_heartbeat is True
+
+    def test_heartbeat_interval_assignment_applies(self):
+        config = PNConfiguration()
+        config.heartbeat_interval = 5
+
+        assert config.heartbeat_interval == 5
         assert config.presence_timeout == PNConfiguration.DEFAULT_PRESENCE_TIMEOUT
+        assert config.heartbeat_default_values is False
+        assert config.enable_presence_heartbeat is True
 
-    def test_heartbeat_interval_property_readonly(self):
-        """Test that heartbeat_interval property behavior."""
+    def test_timeout_does_not_override_user_interval(self):
         config = PNConfiguration()
+        config.heartbeat_interval = 5
+        config.presence_timeout = 100
+        assert (config.presence_timeout, config.heartbeat_interval) == (100, 5)
 
-        # The property has a getter but assignment goes through __setattr__
-        # which allows setting any attribute
-        config.heartbeat_interval = 999
-        # The property getter still returns the internal _heartbeat_interval
-        assert config.heartbeat_interval == PNConfiguration.DEFAULT_HEARTBEAT_INTERVAL
+        config.set_presence_timeout(200)
+        assert (config.presence_timeout, config.heartbeat_interval) == (200, 5)
+
+    def test_timeout_does_not_override_custom_interval(self):
+        config = PNConfiguration()
+        config.set_presence_timeout_with_custom_interval(30, 10)
+        config.presence_timeout = 100
+
+        assert (config.presence_timeout, config.heartbeat_interval) == (100, 10)
+
+    def test_derived_interval_follows_later_timeout(self):
+        config = PNConfiguration()
+        config.presence_timeout = 20
+        config.presence_timeout = 40
+
+        assert config.heartbeat_interval == 19
+
+    def test_set_methods_enable_heartbeat(self):
+        config = PNConfiguration()
+        config.set_presence_timeout(20)
+        assert config.enable_presence_heartbeat is True
+
+        config = PNConfiguration()
+        config.set_presence_timeout_with_custom_interval(20, 5)
+        assert config.enable_presence_heartbeat is True
+
+    def test_zero_interval_does_not_enable_heartbeat(self):
+        config = PNConfiguration()
+        config.heartbeat_interval = 0
+
+        assert config.heartbeat_interval == 0
+        assert config.enable_presence_heartbeat is False
+
+    def test_zero_interval_does_not_disable_heartbeat(self):
+        config = PNConfiguration()
+        config.enable_presence_heartbeat = True
+        config.heartbeat_interval = 0
+
+        assert config.enable_presence_heartbeat is True
+
+    @pytest.mark.parametrize('timeout', [2, 1, 0, -5])
+    def test_small_timeout_raises(self, timeout):
+        config = PNConfiguration()
+        with pytest.raises(ValueError):
+            config.presence_timeout = timeout
+        with pytest.raises(ValueError):
+            config.set_presence_timeout(timeout)
+
+        assert config.presence_timeout == PNConfiguration.DEFAULT_PRESENCE_TIMEOUT
+        assert config.enable_presence_heartbeat is False
+
+    @pytest.mark.parametrize('assign', [
+        lambda c: c.set_presence_timeout_with_custom_interval(20, 30),
+        lambda c: c.set_presence_timeout_with_custom_interval(20, 20),
+        lambda c: setattr(c, 'heartbeat_interval', 400),
+        lambda c: setattr(c, 'heartbeat_interval', 300),
+    ], ids=['method-larger', 'method-equal', 'interval-larger', 'interval-equal'])
+    def test_interval_not_shorter_than_timeout_warns(self, assign):
+        config = PNConfiguration()
+        with pytest.warns(UserWarning, match='not shorter than presence timeout'):
+            assign(config)
+
+    def test_timeout_below_user_interval_warns(self):
+        config = PNConfiguration()
+        config.heartbeat_interval = 50
+        with pytest.warns(UserWarning, match='not shorter than presence timeout'):
+            config.presence_timeout = 40
+
+        assert (config.presence_timeout, config.heartbeat_interval) == (40, 50)
+
+    @pytest.mark.parametrize('assign', [
+        lambda c: setattr(c, 'presence_timeout', 20),
+        lambda c: setattr(c, 'heartbeat_interval', 5),
+        lambda c: c.set_presence_timeout(120),
+        lambda c: c.set_presence_timeout_with_custom_interval(30, 10),
+    ], ids=['timeout', 'interval', 'method', 'custom-method'])
+    def test_valid_presence_settings_do_not_warn(self, assign):
+        config = PNConfiguration()
+        with warnings.catch_warnings():
+            warnings.simplefilter('error')
+            assign(config)
+
+    def test_small_timeout_allowed_with_user_interval(self):
+        config = PNConfiguration()
+        config.heartbeat_interval = 1
+        config.presence_timeout = 2
+
+        assert (config.presence_timeout, config.heartbeat_interval) == (2, 1)
 
 
 class TestPNConfigurationCrypto:

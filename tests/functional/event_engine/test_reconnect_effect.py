@@ -1,9 +1,11 @@
-from unittest.mock import patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from pubnub.enums import PNReconnectionPolicy
-from pubnub.event_engine.effects import ReconnectEffect, HeartbeatDelayedEffect
-from pubnub.event_engine.models import invocations
-from pubnub.event_engine.models.states import UnsubscribedState
+from pubnub.event_engine.effects import (ReconnectEffect, HeartbeatDelayedEffect, ReceiveReconnectEffect,
+                                         HandshakeReconnectEffect)
+from pubnub.event_engine.models import events, invocations
+from pubnub.event_engine.models.states import UnsubscribedState, ReceiveReconnectingState, PNContext
 from pubnub.event_engine.statemachine import StateMachine
 from pubnub.managers import LinearDelay, ExponentialDelay
 
@@ -168,3 +170,79 @@ class TestHeartbeatDelayedEffectShouldGiveUp:
         effect = make_reconnect_effect(HeartbeatDelayedEffect, maximum_reconnection_retries=20)
         assert effect._should_give_up(ExponentialDelay.MAX_RETRIES + 1) is False
         assert effect._should_give_up(21) is True
+
+
+# ---------------------------------------------------------------------------
+# ReconnectEffect success timetoken
+# ---------------------------------------------------------------------------
+
+class FakeResponse:
+    def __init__(self, result, error=False):
+        self.status = MagicMock(error=error)
+        self.result = result
+
+
+def run_delayed_reconnect(effect_cls, invocation, response):
+    pn = FakePN()
+    engine = MagicMock()
+    effect = effect_cls(pn, engine, invocation)
+
+    request = MagicMock()
+    for method in ('timetoken', 'cancellation_event', 'channels', 'channel_groups', 'region', 'state'):
+        getattr(request, method).return_value = request
+    request.future = AsyncMock(return_value=response)
+
+    with patch('pubnub.event_engine.effects.Subscribe', return_value=request), \
+            patch('pubnub.event_engine.effects.asyncio.sleep', new=AsyncMock()):
+        asyncio.run(effect.delayed_reconnect_async(0, 1))
+    return engine, request
+
+
+class TestReconnectEffectSuccessTimetoken:
+    RESPONSE = {'t': {'t': '200', 'r': 4}, 'm': ['msg']}
+
+    def test_receive_retry_requests_old_and_reports_response_timetoken(self):
+        invocation = invocations.ReceiveReconnectInvocation(['ch'], timetoken='100', region=2, attempts=0)
+        engine, request = run_delayed_reconnect(ReceiveReconnectEffect, invocation, FakeResponse(self.RESPONSE))
+
+        request.timetoken.assert_called_once_with(100)
+        event = engine.trigger.call_args.args[0]
+        assert isinstance(event, events.ReceiveReconnectSuccessEvent)
+        assert event.timetoken == '200'
+        assert event.region == 4
+        assert event.messages == ['msg']
+
+    def test_handshake_retry_keeps_caller_timetoken(self):
+        invocation = invocations.HandshakeReconnectInvocation(['ch'], timetoken='100', attempts=0)
+        engine, request = run_delayed_reconnect(HandshakeReconnectEffect, invocation, FakeResponse(self.RESPONSE))
+
+        request.timetoken.assert_called_once_with(0)
+        event = engine.trigger.call_args.args[0]
+        assert isinstance(event, events.HandshakeReconnectSuccessEvent)
+        assert event.timetoken == 100
+        assert event.region == 4
+
+    def test_handshake_retry_without_caller_timetoken_uses_response(self):
+        invocation = invocations.HandshakeReconnectInvocation(['ch'], timetoken=0, attempts=0)
+        engine, _ = run_delayed_reconnect(HandshakeReconnectEffect, invocation, FakeResponse(self.RESPONSE))
+
+        event = engine.trigger.call_args.args[0]
+        assert event.timetoken == '200'
+
+
+def test_receive_retry_success_makes_next_receive_use_response_timetoken():
+    engine = StateMachine(UnsubscribedState)
+    engine._invocations = []
+    state = ReceiveReconnectingState(PNContext())
+    state._context.timetoken = '100'
+    state._context.region = 2
+    state._context.attempt = 0
+    engine._current_state = state
+    engine._context = state._context
+
+    with patch.object(engine, 'dispatch_effects'):
+        engine.trigger(events.ReceiveReconnectSuccessEvent(timetoken='200', region=4, messages=['msg']))
+
+    receive = [i for i in engine._invocations if isinstance(i, invocations.ReceiveMessagesInvocation)]
+    assert len(receive) == 1
+    assert receive[0].timetoken == '200'

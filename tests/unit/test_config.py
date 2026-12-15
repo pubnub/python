@@ -1,3 +1,4 @@
+import logging
 import warnings
 
 import pytest
@@ -436,15 +437,29 @@ class TestPNConfigurationPresence:
         assert config.enable_presence_heartbeat is True
 
     @pytest.mark.parametrize('timeout', [2, 1, 0, -5])
-    def test_small_timeout_raises(self, timeout):
+    def test_small_timeout_warns_and_still_applies(self, timeout, caplog):
         config = PNConfiguration()
-        with pytest.raises(ValueError):
+        with caplog.at_level(logging.WARNING, logger='pubnub'):
             config.presence_timeout = timeout
-        with pytest.raises(ValueError):
             config.set_presence_timeout(timeout)
 
-        assert config.presence_timeout == PNConfiguration.DEFAULT_PRESENCE_TIMEOUT
+        warnings_logged = [r for r in caplog.records if r.levelno == logging.WARNING]
+        assert len(warnings_logged) == 2
+        assert 'presence timeout of %s seconds' % timeout in warnings_logged[0].getMessage()
+        assert config.presence_timeout == timeout
+        assert config.heartbeat_interval == (timeout / 2) - 1
         assert config.enable_presence_heartbeat is False
+
+    def test_small_timeout_allowed_with_user_interval(self):
+        config = PNConfiguration()
+        config.heartbeat_interval = 1
+        config.presence_timeout = 2
+
+        assert (config.presence_timeout, config.heartbeat_interval) == (2, 1)
+
+
+class TestPNConfigurationCrypto:
+    """Test suite for PNConfiguration crypto-related functionality."""
 
     @pytest.mark.parametrize('assign', [
         lambda c: c.set_presence_timeout_with_custom_interval(20, 30),
@@ -476,17 +491,6 @@ class TestPNConfigurationPresence:
         with warnings.catch_warnings():
             warnings.simplefilter('error')
             assign(config)
-
-    def test_small_timeout_allowed_with_user_interval(self):
-        config = PNConfiguration()
-        config.heartbeat_interval = 1
-        config.presence_timeout = 2
-
-        assert (config.presence_timeout, config.heartbeat_interval) == (2, 1)
-
-
-class TestPNConfigurationCrypto:
-    """Test suite for PNConfiguration crypto-related functionality."""
 
     def test_crypto_module_property(self):
         """Test crypto_module property getter and setter."""

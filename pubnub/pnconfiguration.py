@@ -1,3 +1,4 @@
+import logging
 import warnings
 from typing import Any, Optional
 from copy import deepcopy
@@ -5,6 +6,8 @@ from Cryptodome.Cipher import AES
 from pubnub.enums import PNHeartbeatNotificationOptions, PNReconnectionPolicy
 from pubnub.exceptions import PubNubException
 from pubnub.crypto import PubNubCrypto, LegacyCryptoModule, PubNubCryptoModule
+
+logger = logging.getLogger("pubnub")
 
 
 class PNConfiguration(object):
@@ -87,7 +90,7 @@ class PNConfiguration(object):
         # One-way switch: a valid interval turns heartbeats on, nothing here turns them off.
         if interval > 0:
             self.enable_presence_heartbeat = True
-        if interval >= timeout:
+        if 0 < interval >= timeout:
             warnings.warn(UserWarning(
                 'Heartbeat interval (%s s) is not shorter than presence timeout (%s s): the user can be marked '
                 'offline before the next heartbeat is sent.' % (interval, timeout)))
@@ -99,16 +102,18 @@ class PNConfiguration(object):
         """Set the presence timeout.
 
         The heartbeat interval is derived as ``timeout / 2 - 1`` unless the user already set it explicitly,
-        in which case the interval is kept. Raises ``ValueError`` when the derived interval is not positive.
+        in which case the interval is kept. When the derived interval is not positive, logs a warning.
+        The timeout is still applied and heartbeats stay off.
         """
         if self._heartbeat_interval_user_set:
             self._apply_presence_settings(timeout, self._heartbeat_interval, True)
             return
         interval = (timeout / 2) - 1
         if interval <= 0:
-            raise ValueError(
+            logger.warning(
                 'presence timeout of %s seconds gives a heartbeat interval of %s seconds; '
-                'use a timeout above 2 or set heartbeat_interval explicitly' % (timeout, interval))
+                'heartbeats stay off, use a timeout above 2 or set heartbeat_interval explicitly',
+                timeout, interval)
         self._apply_presence_settings(timeout, interval, False)
 
     def _set_heartbeat_interval(self, interval):

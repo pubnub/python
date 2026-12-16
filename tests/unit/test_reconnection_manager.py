@@ -1,9 +1,9 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from pubnub.enums import PNReconnectionPolicy
 from pubnub.managers import ReconnectionManager, LinearDelay, ExponentialDelay
 from pubnub.pnconfiguration import PNConfiguration
-from pubnub.pubnub import PubNub
+from pubnub.pubnub import NativeReconnectionManager, PubNub
 
 
 def make_pubnub(**overrides):
@@ -209,3 +209,23 @@ class TestRetryLimitReached:
         assert manager._retry_limit_reached() is False
         manager._connection_errors = 3
         assert manager._retry_limit_reached() is True
+
+
+# ---------------------------------------------------------------------------
+# Native manager: state after a successful time poll
+# ---------------------------------------------------------------------------
+
+class TestNativeReconnectionReset:
+    def test_successful_poll_resets_the_error_count_so_the_next_outage_starts_at_the_first_delay(self):
+        pubnub = make_pubnub()
+        manager = NativeReconnectionManager(pubnub)
+        manager._callback = MagicMock()
+        manager._connection_errors = 4
+
+        manager._call_time_callback(None, MagicMock(**{'is_error.return_value': False}))
+
+        manager._callback.on_reconnect.assert_called_once()
+        assert manager._connection_errors == 0
+        with patch('pubnub.managers.random.random', return_value=0):
+            manager._recalculate_interval()
+        assert manager._timer_interval == ExponentialDelay.MIN_DELAY

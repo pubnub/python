@@ -2,7 +2,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from pubnub.enums import PNReconnectionPolicy
+from pubnub.enums import PNReconnectionPolicy, PNStatusCategory
 from pubnub.managers import ReconnectionManager, LinearDelay, ExponentialDelay
 from pubnub.pnconfiguration import PNConfiguration
 from pubnub.pubnub import NativeReconnectionManager, PubNub
@@ -305,6 +305,8 @@ class TestRecalculateIntervalWithPresenceHeartbeat:
     def test_heartbeat_disabled_keeps_policy_delay(self):
         pubnub = make_pubnub()
         pubnub.config.set_presence_timeout_with_custom_interval(30, 10)
+        # setting the interval enables presence heartbeats, so switch them off for the case under test
+        pubnub.config.enable_presence_heartbeat = False
         manager = ReconnectionManager(pubnub)
         with patch('pubnub.managers.random.random', return_value=0.0):
             waits = waits_until_retry_limit(manager)
@@ -446,7 +448,7 @@ class TestNativeReconnectionManagerPolling:
         # The first outage ends 3 seconds into a 4-second delay. The next one must wait that delay in full.
         manager = self.make_manager(make_pubnub_with_heartbeat(3))
         assert self.poll(manager, 4) == [2.0, 5.0]
-        assert len(self.poll(manager)) == 87
+        assert self.poll(manager) == self.poll(self.make_manager(make_pubnub_with_heartbeat(3)))
 
 
 # ---------------------------------------------------------------------------
@@ -473,6 +475,14 @@ class TestAsyncioReconnectionManagerPolling:
         manager._callback = MagicMock()
         return manager
 
+    @staticmethod
+    def success():
+        envelope = MagicMock()
+        envelope.is_error.return_value = False
+        envelope.status.is_error.return_value = False
+        envelope.status.category = PNStatusCategory.PNAcknowledgmentCategory
+        return envelope
+
     async def poll(self, manager):
         sleep = AsyncMock()
         with patch('pubnub.pubnub_asyncio.asyncio.sleep', sleep), \
@@ -492,7 +502,27 @@ class TestAsyncioReconnectionManagerPolling:
     @pytest.mark.asyncio
     async def test_next_outage_starts_a_new_delay(self):
         # The first outage ends 3 seconds into a 4-second delay. The next one must wait that delay in full.
-        manager = self.make_manager(3, [ConnectionError(), MagicMock()])
+        manager = self.make_manager(3, [ConnectionError(), self.success()])
         assert await self.poll(manager) == [2.0, 3.0]
         manager._callback.on_reconnect.assert_called_once()
-        assert len(await self.poll(manager)) == 87
+        assert await self.poll(manager) == await self.poll(self.make_manager(3, []))
+
+
+# ---------------------------------------------------------------------------
+# Native manager: state after a successful time poll
+# ---------------------------------------------------------------------------
+
+class TestNativeReconnectionReset:
+    def test_successful_poll_resets_the_error_count_so_the_next_outage_starts_at_the_first_delay(self):
+        pubnub = make_pubnub()
+        manager = NativeReconnectionManager(pubnub)
+        manager._callback = MagicMock()
+        manager._connection_errors = 4
+
+        manager._call_time_callback(None, MagicMock(**{'is_error.return_value': False}))
+
+        manager._callback.on_reconnect.assert_called_once()
+        assert manager._connection_errors == 0
+        with patch('pubnub.managers.random.random', return_value=0):
+            manager._recalculate_interval()
+        assert manager._timer_interval == ExponentialDelay.MIN_DELAY

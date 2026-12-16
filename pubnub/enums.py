@@ -1,4 +1,4 @@
-from enum import Enum
+from enum import Enum, IntEnum
 
 
 class HttpMethod(object):
@@ -42,7 +42,7 @@ class PNStatusCategory(Enum):
     PNSerializationErrorCategory = 20
 
 
-class PNOperationType(object):
+class PNOperationType(IntEnum):
     PNSubscribeOperation = 1
     PNUnsubscribeOperation = 2
     PNPublishOperation = 3

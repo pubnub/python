@@ -1,3 +1,4 @@
+import logging
 import warnings
 from typing import Any, Optional
 from copy import deepcopy
@@ -5,6 +6,8 @@ from Cryptodome.Cipher import AES
 from pubnub.enums import PNHeartbeatNotificationOptions, PNReconnectionPolicy
 from pubnub.exceptions import PubNubException
 from pubnub.crypto import PubNubCrypto, LegacyCryptoModule, PubNubCryptoModule
+
+logger = logging.getLogger("pubnub")
 
 
 class PNConfiguration(object):
@@ -51,6 +54,8 @@ class PNConfiguration(object):
         self.heartbeat_default_values = True
         self._presence_timeout = PNConfiguration.DEFAULT_PRESENCE_TIMEOUT
         self._heartbeat_interval = PNConfiguration.DEFAULT_HEARTBEAT_INTERVAL
+        # True once the user chose the interval; a later timeout change must not override it.
+        self._heartbeat_interval_user_set = False
         self.cryptor = None
         self.file_cryptor = None
         self._crypto_module = None
@@ -77,13 +82,42 @@ class PNConfiguration(object):
     def scheme_and_host(self):
         return self.scheme_extended() + self.origin
 
-    def set_presence_timeout_with_custom_interval(self, timeout, interval):
+    def _apply_presence_settings(self, timeout, interval, interval_user_set):
         self.heartbeat_default_values = False
         self._presence_timeout = timeout
         self._heartbeat_interval = interval
+        self._heartbeat_interval_user_set = interval_user_set
+        # One-way switch: a valid interval turns heartbeats on, nothing here turns them off.
+        if interval > 0:
+            self.enable_presence_heartbeat = True
+        if 0 < interval >= timeout:
+            warnings.warn(UserWarning(
+                'Heartbeat interval (%s s) is not shorter than presence timeout (%s s): the user can be marked '
+                'offline before the next heartbeat is sent.' % (interval, timeout)))
+
+    def set_presence_timeout_with_custom_interval(self, timeout, interval):
+        self._apply_presence_settings(timeout, interval, True)
 
     def set_presence_timeout(self, timeout):
-        self.set_presence_timeout_with_custom_interval(timeout, (timeout / 2) - 1)
+        """Set the presence timeout.
+
+        The heartbeat interval is derived as ``timeout / 2 - 1`` unless the user already set it explicitly,
+        in which case the interval is kept. When the derived interval is not positive, logs a warning.
+        The timeout is still applied and heartbeats stay off.
+        """
+        if self._heartbeat_interval_user_set:
+            self._apply_presence_settings(timeout, self._heartbeat_interval, True)
+            return
+        interval = (timeout / 2) - 1
+        if interval <= 0:
+            logger.warning(
+                'presence timeout of %s seconds gives a heartbeat interval of %s seconds; '
+                'heartbeats stay off, use a timeout above 2 or set heartbeat_interval explicitly',
+                timeout, interval)
+        self._apply_presence_settings(timeout, interval, False)
+
+    def _set_heartbeat_interval(self, interval):
+        self._apply_presence_settings(self._presence_timeout, interval, True)
 
     @property
     def cipher_mode(self):
@@ -196,5 +230,11 @@ class PNConfiguration(object):
             self.__dict__['_uuid'] = value
         elif name in ['cipher_mode', 'fallback_cipher_mode', 'crypto_module']:
             self.__dict__[f'_{name}'] = value
+        # presence_timeout and heartbeat_interval are getter-only properties. This method stores every other
+        # attribute straight into __dict__, so a property setter would never run. Route assignments here instead.
+        elif name == 'presence_timeout':
+            self.set_presence_timeout(value)
+        elif name == 'heartbeat_interval':
+            self._set_heartbeat_interval(value)
         else:
             self.__dict__[name] = value

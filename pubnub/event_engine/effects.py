@@ -176,6 +176,10 @@ class ReconnectEffect(Effect):
         self.logger.error(f"Success called on Unspecific event. TT:{timetoken}, Reg: {region}, KWARGS: {kwargs.keys()}")
         raise PubNubException('Unspecified Invocation')
 
+    def get_success_timetoken(self, cursor):
+        """Timetoken to carry in the success event: a caller-supplied one wins, else the response cursor."""
+        return int(self.invocation.timetoken) if self.invocation.timetoken else cursor['t']
+
     def calculate_reconnection_delay(self, attempts):
         if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
             delay = ExponentialDelay.calculate(
@@ -232,7 +236,7 @@ class ReconnectEffect(Effect):
             self.failure(response.status.error_data, attempt, self.get_timetoken())
         elif 't' in response.result:
             cursor = response.result['t']
-            timetoken = int(self.invocation.timetoken) if self.invocation.timetoken else cursor['t']
+            timetoken = self.get_success_timetoken(cursor)
             region = cursor['r']
             messages = response.result['m']
             self.success(timetoken=timetoken, region=region, messages=messages)
@@ -291,6 +295,11 @@ class ReceiveReconnectEffect(ReconnectEffect):
 
     def get_timetoken(self):
         return int(self.invocation.timetoken)
+
+    def get_success_timetoken(self, cursor):
+        # invocation.timetoken is the cursor already consumed by the failed request. Reusing it would make the
+        # next receive request fetch (and deliver) the retry's messages again.
+        return cursor['t']
 
 
 class HeartbeatEffect(Effect):

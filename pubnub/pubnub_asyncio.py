@@ -482,6 +482,10 @@ class AsyncioSubscriptionManager(SubscriptionManager):
     def _register_heartbeat_timer(self):
         super(AsyncioSubscriptionManager, self)._register_heartbeat_timer()
 
+        config = self._pubnub.config
+        if config.enable_presence_heartbeat is not True or config.heartbeat_interval <= 0:
+            return
+
         self._heartbeat_periodic_callback = AsyncioPeriodicCallback(
             self._perform_heartbeat_loop,
             self._pubnub.config.heartbeat_interval * 1000,

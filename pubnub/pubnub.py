@@ -353,6 +353,10 @@ class NativeSubscriptionManager(SubscriptionManager):
     def _register_heartbeat_timer(self):
         super(NativeSubscriptionManager, self)._register_heartbeat_timer()
 
+        config = self._pubnub.config
+        if config.enable_presence_heartbeat is not True or config.heartbeat_interval <= 0:
+            return
+
         self._perform_heartbeat_loop()
 
         self._heartbeat_periodic_callback = NativePeriodicCallback(
@@ -410,8 +414,7 @@ class NativeSubscriptionManager(SubscriptionManager):
         """
         self._should_stop = False
         self._start_subscribe_loop()
-        if self._pubnub.config.enable_presence_heartbeat is True:
-            self._register_heartbeat_timer()
+        self._register_heartbeat_timer()
 
     def disconnect(self):
         """Disconnect from all subscriptions.

@@ -262,7 +262,7 @@ class NativeReconnectionManager(ReconnectionManager):
 
     def _call_time_callback(self, resp, status):
         if not status.is_error():
-            self._connection_errors = 1
+            self._connection_errors = 0
             self.stop_heartbeat_timer()
             self._callback.on_reconnect()
             logger.debug("reconnection manager stop due success time endpoint call: %s" % utils.datetime_now())

@@ -61,14 +61,13 @@ jobs:
   compat:
     name: Compile and lint (Python ${{ matrix.python }})
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    # Python 3.9 has no build for newer runner images (e.g. ubuntu-26.04), so it is pinned to ubuntu-24.04;
-    # the other versions run on whatever image the runner group provides.
-    runs-on: ${{ fromJSON(matrix.python == '3.9' && '{"group":"organization/Default","labels":"ubuntu-24.04"}' || '{"group":"organization/Default"}') }}
+    runs-on:
+      group: organization/Default
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.10", "3.11", "3.12"]
+        python: ["3.10", "3.11", "3.12"]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

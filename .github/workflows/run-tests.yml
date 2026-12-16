@@ -20,8 +20,9 @@ env:
 jobs:
   tests:
     name: Integration and Unit tests
-    runs-on:
-      group: organization/Default
+    # Python 3.9 has no build for newer runner images (e.g. ubuntu-26.04), so it is pinned to ubuntu-24.04;
+    # the other versions run on whatever image the runner group provides.
+    runs-on: ${{ fromJSON(matrix.python == '3.9' && '{"group":"organization/Default","labels":"ubuntu-24.04"}' || '{"group":"organization/Default"}') }}
     strategy:
       max-parallel: 1
       fail-fast: true
@@ -53,8 +54,10 @@ jobs:
         uses: ./.github/.release/actions/actions/utils/fast-jobs-failure
   acceptance-tests:
     name: Acceptance tests
+    # Python 3.9 is not built for newer runner images (e.g. ubuntu-26.04).
     runs-on:
       group: organization/Default
+      labels: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Checkout project
@@ -69,7 +72,7 @@ jobs:
       - name: Setup Python 3.9
         uses: actions/setup-python@v5
         with:
-          python-version: "3.9.13"
+          python-version: "3.9"
       - name: Run mock server action
         uses: ./.github/.release/actions/actions/mock-server
         with:

@@ -61,8 +61,9 @@ jobs:
   compat:
     name: Compile and lint (Python ${{ matrix.python }})
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on:
-      group: organization/Default
+    # Python 3.9 has no build for newer runner images (e.g. ubuntu-26.04), so it is pinned to ubuntu-24.04;
+    # the other versions run on whatever image the runner group provides.
+    runs-on: ${{ fromJSON(matrix.python == '3.9' && '{"group":"organization/Default","labels":"ubuntu-24.04"}' || '{"group":"organization/Default"}') }}
     timeout-minutes: 15
     strategy:
       fail-fast: false

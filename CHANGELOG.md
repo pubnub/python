@@ -1,3 +1,16 @@
+## 10.9.2
+December 17 2026
+
+#### Fixed
+- Fixed the default asyncio client delivering messages twice after a subscribe retry succeeded,  because the next request reused the stale timetoken instead of the one from the retry response.
+- Assigning config.presence_timeout or config.heartbeat_interval now takes effect and turns on presence heartbeats, so a connected user stays online.
+- Changing the presence timeout no longer overwrites a heartbeat interval you set yourself.
+- The legacy asyncio subscription manager treated a failed reconnection check as success, so it never backed off or gave up during an outage. It now follows the reconnection policy, and the delay restarts from its first step after a reconnect.
+- With presence heartbeats on, a client now retries at least once per heartbeat interval after a dropped connection, so a user whose network is back is not shown offline for long. It polls more often during an outage.
+
+#### Modified
+- Build and upload `wheel` using `twine`. Fixed the following issues reported by [@dimbleby](https://github.com/dimbleby): [#215](https://github.com/pubnub/python/issues/215).
+
 ## 10.9.1
 November 23 2026
 

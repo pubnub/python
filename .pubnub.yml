@@ -1,5 +1,5 @@
 name: python
-version: 10.9.1
+version: 10.9.2
 schema: 1
 scm: github.com/pubnub/python
 sdks:
@@ -18,7 +18,7 @@ sdks:
         distributions:
           - distribution-type: library
             distribution-repository: package
-            package-name: pubnub-10.9.1
+            package-name: pubnub-10.9.2
             location: https://pypi.org/project/pubnub/
             supported-platforms:
               supported-operating-systems:
@@ -94,8 +94,8 @@ sdks:
           -
             distribution-type: library
             distribution-repository: git release
-            package-name: pubnub-10.9.1
-            location: https://github.com/pubnub/python/releases/download/10.9.1/pubnub-10.9.1.tar.gz
+            package-name: pubnub-10.9.2
+            location: https://github.com/pubnub/python/releases/download/10.9.2/pubnub-10.9.2.tar.gz
             supported-platforms:
               supported-operating-systems:
                 Linux:
@@ -169,6 +169,21 @@ sdks:
                 license-url: https://github.com/encode/httpx/blob/master/LICENSE.md
                 is-required: Required
 changelog:
+  - date: 2026-12-17
+    version: 10.9.2
+    changes:
+      - type: bug
+        text: "Fixed the default asyncio client delivering messages twice after a subscribe retry succeeded,  because the next request reused the stale timetoken instead of the one from the retry response."
+      - type: bug
+        text: "Assigning config.presence_timeout or config.heartbeat_interval now takes effect and turns on presence heartbeats, so a connected user stays online."
+      - type: bug
+        text: "Changing the presence timeout no longer overwrites a heartbeat interval you set yourself."
+      - type: bug
+        text: "The legacy asyncio subscription manager treated a failed reconnection check as success, so it never backed off or gave up during an outage. It now follows the reconnection policy, and the delay restarts from its first step after a reconnect."
+      - type: bug
+        text: "With presence heartbeats on, a client now retries at least once per heartbeat interval after a dropped connection, so a user whose network is back is not shown offline for long. It polls more often during an outage."
+      - type: improvement
+        text: "Build and upload `wheel` using `twine`."
   - date: 2026-11-23
     version: 10.9.1
     changes:

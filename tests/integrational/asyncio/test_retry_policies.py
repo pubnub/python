@@ -36,10 +36,13 @@ async def test_subscribe_retry_policy_none():
 
 @pytest.mark.asyncio
 async def test_subscribe_retry_policy_linear():
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
         ch = "test-subscribe-asyncio-retry-policy-linear"
         pubnub = PubNubAsyncio(pnconf_env_copy(**CONF,
                                                reconnect_policy=PNReconnectionPolicy.LINEAR))
@@ -54,15 +57,18 @@ async def test_subscribe_retry_policy_linear():
             pubnub.unsubscribe_all()
             await pubnub.stop()
 
-        assert calculate_mock.call_count == LinearDelay.MAX_RETRIES
+        assert len(attempts) == LinearDelay.MAX_RETRIES
 
 
 @pytest.mark.asyncio
 async def test_subscribe_retry_policy_exponential():
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.ExponentialDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.ExponentialDelay.base', wraps=mock_base):
         ch = "test-subscribe-asyncio-retry-policy-exponential"
         pubnub = PubNubAsyncio(pnconf_env_copy(**CONF,
                                                reconnect_policy=PNReconnectionPolicy.EXPONENTIAL))
@@ -77,15 +83,18 @@ async def test_subscribe_retry_policy_exponential():
             pubnub.unsubscribe_all()
             await pubnub.stop()
 
-        assert calculate_mock.call_count == ExponentialDelay.MAX_RETRIES
+        assert len(attempts) == ExponentialDelay.MAX_RETRIES
 
 
 @pytest.mark.asyncio
 async def test_subscribe_retry_policy_linear_with_max_retries():
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
         ch = "test-subscribe-asyncio-retry-policy-linear-max"
         pubnub = PubNubAsyncio(pnconf_env_copy(**CONF,
                                                maximum_reconnection_retries=3,
@@ -101,15 +110,18 @@ async def test_subscribe_retry_policy_linear_with_max_retries():
             pubnub.unsubscribe_all()
             await pubnub.stop()
 
-        assert calculate_mock.call_count == 3
+        assert len(attempts) == 3
 
 
 @pytest.mark.asyncio
 async def test_subscribe_retry_policy_exponential_with_max_retries():
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.ExponentialDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.ExponentialDelay.base', wraps=mock_base):
         ch = "test-subscribe-asyncio-retry-policy-exponential-max"
         pubnub = PubNubAsyncio(pnconf_env_copy(**CONF,
                                                maximum_reconnection_retries=3,
@@ -125,15 +137,18 @@ async def test_subscribe_retry_policy_exponential_with_max_retries():
             pubnub.unsubscribe_all()
             await pubnub.stop()
 
-        assert calculate_mock.call_count == 3
+        assert len(attempts) == 3
 
 
 @pytest.mark.asyncio
 async def test_subscribe_retry_policy_linear_with_custom_interval():
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
         ch = "test-subscribe-asyncio-retry-policy-linear-interval"
         pubnub = PubNubAsyncio(pnconf_env_copy(**CONF,
                                                maximum_reconnection_retries=3, reconnection_interval=0.2,
@@ -149,4 +164,4 @@ async def test_subscribe_retry_policy_linear_with_custom_interval():
             pubnub.unsubscribe_all()
             await pubnub.stop()
 
-        assert calculate_mock.call_count == 3
+        assert len(attempts) == 3

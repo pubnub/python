@@ -518,7 +518,12 @@ async def test_wait_for_tasks_with_nothing_to_wait_for():
 
 @pytest.mark.asyncio
 async def test_wait_for_tasks_skips_the_current_task():
-    await asyncio.wait_for(_wait_for_tasks([asyncio.current_task()]), timeout=1)
+    async def wait_for_itself():
+        # `asyncio.wait_for` runs its coroutine in a new task on Python 3.10 and 3.11, so the current task is
+        # looked up inside the coroutine, not outside.
+        await _wait_for_tasks([asyncio.current_task()])
+
+    await asyncio.wait_for(wait_for_itself(), timeout=1)
 
 
 @pytest.mark.asyncio
@@ -919,15 +924,23 @@ async def test_legacy_manager_hands_over_every_task_it_started(legacy_fakes):
         await asyncio.sleep(0.01)
         if HangingHeartbeat.started:
             break
-    with patch('pubnub.pubnub_asyncio.Leave', HangingRequest):
+
+    class QuickLeave(HangingRequest):
+        async def future(self):
+            await asyncio.sleep(0.02)
+            return SimpleNamespace(status=SimpleNamespace(category='ack'))
+
+    # The patch stays active until the leave task has finished: it builds `Leave` when it runs, not when created.
+    with patch('pubnub.pubnub_asyncio.Leave', QuickLeave):
         manager.adapt_unsubscribe_builder(UnsubscribeOperation(channels=['other'], channel_groups=[]))
 
-    manager.stop()
-    handed_over = manager.take_stopped_tasks()
+        manager.stop()
+        handed_over = manager.take_stopped_tasks()
 
-    assert manager._message_worker in handed_over
-    assert manager._subscribe_loop_task in handed_over
-    assert set(manager._leave_tasks) <= set(handed_over) and manager._leave_tasks
-    assert set(manager._heartbeat_tasks()) <= set(handed_over)
-    await pubnub.stop()
+        assert manager._message_worker in handed_over
+        assert manager._subscribe_loop_task in handed_over
+        assert manager._leave_tasks and set(manager._leave_tasks) <= set(handed_over)
+        assert set(manager._heartbeat_tasks()) <= set(handed_over)
+        await pubnub.stop()
+
     assert other_tasks() == []

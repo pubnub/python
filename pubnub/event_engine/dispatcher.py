@@ -1,3 +1,5 @@
+import asyncio
+
 from pubnub.event_engine.models import invocations
 from pubnub.event_engine import effects
 
@@ -40,3 +42,20 @@ class Dispatcher:
         if invocation.cancel_effect in self._managed_effects:
             self._managed_effects[invocation.cancel_effect].stop()
             del self._managed_effects[invocation.cancel_effect]
+
+    def stop(self):
+        """Stop every running managed effect and return their asyncio tasks.
+
+        Effects flagged `cancel_on_shutdown = False` (a leave request) are not cancelled, only returned, so the
+        caller can wait for them to finish. The caller can await the returned tasks to be sure no request is left
+        in flight.
+        """
+        tasks = []
+        for effect in list(self._managed_effects.values()):
+            task = getattr(effect, 'task', None)
+            if getattr(effect, 'cancel_on_shutdown', True):
+                effect.stop()
+            if isinstance(task, asyncio.Task):
+                tasks.append(task)
+        self._managed_effects.clear()
+        return tasks

@@ -50,10 +50,13 @@ class TestPubNubRetryPolicies(unittest.TestCase):
 
     def test_subscribe_retry_policy_linear(self):
         # we don't test the actual delay calculation here, just everything around it
-        def mock_calculate(*args, **kwargs):
+        attempts = set()
+
+        def mock_base(attempt, *args, **kwargs):
+            attempts.add(attempt)
             return 0.2
 
-        with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+        with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
             ch = "test-subscribe-retry-policy-linear"
             pubnub = PubNub(pnconf_env_copy(enable_subscribe=True, daemon=True, origin='127.0.0.1',
                                             reconnect_policy=PNReconnectionPolicy.LINEAR,
@@ -70,14 +73,17 @@ class TestPubNubRetryPolicies(unittest.TestCase):
             except PubNubException as e:
                 self.fail(e)
 
-            assert calculate_mock.call_count == LinearDelay.MAX_RETRIES + 1
+            assert len(attempts) == LinearDelay.MAX_RETRIES + 1
 
     def test_subscribe_retry_policy_exponential(self):
         # we don't test the actual delay calculation here, just everything around it
-        def mock_calculate(*args, **kwargs):
+        attempts = set()
+
+        def mock_base(attempt, *args, **kwargs):
+            attempts.add(attempt)
             return 0.2
 
-        with patch('pubnub.managers.ExponentialDelay.calculate', wraps=mock_calculate) as calculate_mock:
+        with patch('pubnub.managers.ExponentialDelay.base', wraps=mock_base):
             ch = "test-subscribe-retry-policy-exponential"
             pubnub = PubNub(pnconf_env_copy(enable_subscribe=True, daemon=True, origin='127.0.0.1',
                                             reconnect_policy=PNReconnectionPolicy.EXPONENTIAL,
@@ -94,14 +100,17 @@ class TestPubNubRetryPolicies(unittest.TestCase):
             except PubNubException as e:
                 self.fail(e)
 
-            assert calculate_mock.call_count == ExponentialDelay.MAX_RETRIES + 1
+            assert len(attempts) == ExponentialDelay.MAX_RETRIES + 1
 
     def test_subscribe_retry_policy_linear_with_max_retries(self):
         # we don't test the actual delay calculation here, just everything around it
-        def mock_calculate(*args, **kwargs):
+        attempts = set()
+
+        def mock_base(attempt, *args, **kwargs):
+            attempts.add(attempt)
             return 0.2
 
-        with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+        with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
             ch = "test-subscribe-retry-policy-linear"
             pubnub = PubNub(pnconf_env_copy(enable_subscribe=True, daemon=True, origin='127.0.0.1',
                                             maximum_reconnection_retries=3,
@@ -119,14 +128,17 @@ class TestPubNubRetryPolicies(unittest.TestCase):
             except PubNubException as e:
                 self.fail(e)
 
-            assert calculate_mock.call_count == 3
+            assert len(attempts) == 3
 
     def test_subscribe_retry_policy_exponential_with_max_retries(self):
         # we don't test the actual delay calculation here, just everything around it
-        def mock_calculate(*args, **kwargs):
+        attempts = set()
+
+        def mock_base(attempt, *args, **kwargs):
+            attempts.add(attempt)
             return 0.2
 
-        with patch('pubnub.managers.ExponentialDelay.calculate', wraps=mock_calculate) as calculate_mock:
+        with patch('pubnub.managers.ExponentialDelay.base', wraps=mock_base):
             ch = "test-subscribe-retry-policy-exponential"
             pubnub = PubNub(pnconf_env_copy(enable_subscribe=True, daemon=True, origin='127.0.0.1',
                                             maximum_reconnection_retries=3,
@@ -144,14 +156,17 @@ class TestPubNubRetryPolicies(unittest.TestCase):
             except PubNubException as e:
                 self.fail(e)
 
-            assert calculate_mock.call_count == 3
+            assert len(attempts) == 3
 
     def test_subscribe_retry_policy_linear_with_custom_interval(self):
         # we don't test the actual delay calculation here, just everything around it
-        def mock_calculate(*args, **kwargs):
+        attempts = set()
+
+        def mock_base(attempt, *args, **kwargs):
+            attempts.add(attempt)
             return 0.2
 
-        with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+        with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
             ch = "test-subscribe-retry-policy-linear"
             pubnub = PubNub(pnconf_env_copy(enable_subscribe=True, daemon=True, origin='127.0.0.1',
                                             maximum_reconnection_retries=3, reconnection_interval=1,
@@ -169,4 +184,4 @@ class TestPubNubRetryPolicies(unittest.TestCase):
             except PubNubException as e:
                 self.fail(e)
 
-            assert calculate_mock.call_count == 3
+            assert len(attempts) == 3

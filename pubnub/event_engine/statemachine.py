@@ -11,6 +11,7 @@ class StateMachine:
     _context: states.PNContext
     _invocations: List[invocations.PNInvocation]
     _enabled: bool
+    _shutdown: bool
 
     def __init__(self, initial_state: states.PNState, dispatcher_class: Optional[Dispatcher] = None,
                  name: Optional[str] = None) -> None:
@@ -22,6 +23,7 @@ class StateMachine:
             dispatcher_class = Dispatcher
         self._dispatcher = dispatcher_class(self)
         self._enabled = True
+        self._shutdown = False
         self._name = name
         self.logger = logging.getLogger("pubnub" if not name else f"pubnub.{name}")
 
@@ -43,7 +45,11 @@ class StateMachine:
         self.logger.debug(f'Triggered event: {event.__class__.__name__}({event.__dict__}) on {self.get_state_name()}')
 
         if not self._enabled:
-            self.logger.error('EventEngine is not enabled')
+            if self._shutdown:
+                # Expected: a request that was already answered can still report after the shutdown.
+                self.logger.debug('EventEngine is shut down, ignoring event %s', event.__class__.__name__)
+            else:
+                self.logger.error('EventEngine is not enabled')
             return False
 
         if event.get_name() in self._current_state._transitions:
@@ -87,7 +93,18 @@ class StateMachine:
         self._invocations.clear()
 
     def stop(self):
+        """Disable the engine: it ignores every event from now on. Running effects are left alone."""
         self._enabled = False
+
+    def shutdown(self):
+        """Disable the engine and stop its running effects.
+
+        Returns:
+            list: asyncio tasks of the effects, so the caller can wait until they finish.
+        """
+        self.stop()
+        self._shutdown = True
+        return self._dispatcher.stop()
 
     @property
     def name(self):

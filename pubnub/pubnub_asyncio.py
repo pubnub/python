@@ -101,6 +101,22 @@ class PubNubAsyncHTTPTransport(AsyncHTTPTransport):
         super().aclose()
 
 
+STOP_TASKS_TIMEOUT = 5.0
+
+
+async def _wait_for_tasks(tasks, timeout=None):
+    """Wait until the given cancelled tasks finish, ignoring their outcome.
+
+    Tasks that belong to another event loop, or that are the current task, are skipped: awaiting them would
+    raise or deadlock.
+    """
+    loop = asyncio.get_running_loop()
+    current = asyncio.current_task()
+    waitable = [task for task in tasks if task is not current and not task.done() and task.get_loop() is loop]
+    if waitable:
+        await asyncio.wait(waitable, timeout=STOP_TASKS_TIMEOUT if timeout is None else timeout)
+
+
 class PubNubAsyncio(PubNubCore):
     """PubNub Python SDK for asyncio framework.
 
@@ -181,10 +197,22 @@ class PubNubAsyncio(PubNubCore):
         await self._request_handler.set_connector(connector)
 
     async def stop(self):
-        """Stop all operations and clean up resources."""
-        if self._subscription_manager:
-            self._subscription_manager.stop()
-        await self.close_session()
+        """Stop all operations and clean up resources.
+
+        Stops the subscription manager, waits until its in-flight requests (for example the subscribe long-poll)
+        are cancelled, and only then closes the HTTP session. Closing the session first would break those requests
+        mid-flight and leave pending tasks behind.
+        """
+        manager = getattr(self, '_subscription_manager', None)
+        try:
+            if manager:
+                manager.stop()
+                take_stopped_tasks = getattr(manager, 'take_stopped_tasks', None)
+                if take_stopped_tasks:
+                    await _wait_for_tasks(take_stopped_tasks())
+        finally:
+            # Also when stop() itself is cancelled while it waits: the session must not stay open.
+            await self.close_session()
 
     def sdk_platform(self):
         """Get the SDK platform identifier.
@@ -384,6 +412,8 @@ class AsyncioSubscriptionManager(SubscriptionManager):
         subscription_manager = self
 
         self._message_worker = None
+        self._leave_tasks = set()
+        self._heartbeat_run_tasks = set()
         self._message_queue = Queue()
         self._subscription_lock = Semaphore(1)
         self._subscribe_loop_task = None
@@ -449,6 +479,21 @@ class AsyncioSubscriptionManager(SubscriptionManager):
         self._reconnection_manager.stop_polling()
         if self._subscribe_loop_task and not self._subscribe_loop_task.cancelled():
             self._subscribe_loop_task.cancel()
+        # The periodic callback only stops scheduling new runs. A heartbeat that is already in flight would be
+        # broken by the session closing, so cancel it as well.
+        for task in self._heartbeat_tasks():
+            task.cancel()
+
+    def _heartbeat_tasks(self):
+        # Shared by every periodic callback: a re-subscribe replaces the callback while its last run is in flight.
+        return list(self._heartbeat_run_tasks)
+
+    def take_stopped_tasks(self):
+        # A leave is not cancelled by stop(): it is the last request the user asked for, so stop() waits for it.
+        tasks = [self._subscribe_loop_task, getattr(self, '_subscribe_request_task', None),
+                 self._reconnection_manager._task, self._message_worker,
+                 *self._heartbeat_tasks(), *self._leave_tasks]
+        return [task for task in tasks if isinstance(task, asyncio.Future)]
 
     async def _start_subscribe_loop(self):
         """Start the subscription loop.
@@ -509,7 +554,8 @@ class AsyncioSubscriptionManager(SubscriptionManager):
         self._heartbeat_periodic_callback = AsyncioPeriodicCallback(
             self._perform_heartbeat_loop,
             self._pubnub.config.heartbeat_interval * 1000,
-            self._pubnub.event_loop)
+            self._pubnub.event_loop,
+            tasks=self._heartbeat_run_tasks)
         if not self._should_stop:
             self._heartbeat_periodic_callback.start()
 
@@ -536,6 +582,9 @@ class AsyncioSubscriptionManager(SubscriptionManager):
 
             envelope = await heartbeat_call
 
+            if envelope.status.category == PNStatusCategory.PNCancelledCategory:
+                return
+
             heartbeat_verbosity = self._pubnub.config.heartbeat_notification_options
             if envelope.status.is_error():
                 if heartbeat_verbosity in (PNHeartbeatNotificationOptions.ALL, PNHeartbeatNotificationOptions.FAILURES):
@@ -555,7 +604,9 @@ class AsyncioSubscriptionManager(SubscriptionManager):
             cancellation_event.set()
 
     def _send_leave(self, unsubscribe_operation):
-        asyncio.ensure_future(self._send_leave_helper(unsubscribe_operation))
+        task = asyncio.ensure_future(self._send_leave_helper(unsubscribe_operation))
+        self._leave_tasks.add(task)
+        task.add_done_callback(self._leave_tasks.discard)
 
     async def _send_leave_helper(self, unsubscribe_operation):
         envelope = await Leave(self._pubnub) \
@@ -601,12 +652,19 @@ class EventEngineSubscriptionManager(SubscriptionManager):
         self.presence_engine.get_dispatcher().set_pn(pubnub_instance)
         self.loop = asyncio.new_event_loop()
         self._heartbeat_periodic_callback = None
+        self._stopped_tasks = []
+        self._leave_tasks = set()
         pubnub_instance.state_container = self.state_container
         super().__init__(pubnub_instance)
 
     def stop(self):
-        self.event_engine.stop()
-        self.presence_engine.stop()
+        # A leave request is waited for, not cancelled: it is the last thing the user asked for before stopping.
+        self._stopped_tasks = (self.event_engine.shutdown() + self.presence_engine.shutdown()
+                               + list(self._leave_tasks))
+
+    def take_stopped_tasks(self):
+        tasks, self._stopped_tasks = self._stopped_tasks, []
+        return tasks
 
     def adapt_subscribe_builder(self, subscribe_operation: SubscribeOperation):
         if not isinstance(subscribe_operation, SubscribeOperation):
@@ -661,7 +719,9 @@ class EventEngineSubscriptionManager(SubscriptionManager):
         groups = unsubscribe_operation.channel_groups_without_presence
         if not channels and not groups:
             return
-        asyncio.ensure_future(self._send_leave_helper(channels, groups))
+        task = asyncio.ensure_future(self._send_leave_helper(channels, groups))
+        self._leave_tasks.add(task)
+        task.add_done_callback(self._leave_tasks.discard)
 
     async def _send_leave_helper(self, channels, groups):
         envelope = await Leave(self._pubnub).channels(channels).channel_groups(groups).future()
@@ -738,13 +798,23 @@ class AsyncioSubscribeMessageWorker(SubscribeMessageWorker):
 
 
 class AsyncioPeriodicCallback(object):
-    def __init__(self, callback, callback_time, event_loop):
+    def __init__(self, callback, callback_time, event_loop, tasks=None):
+        """
+        Args:
+            tasks (set, optional): receives every callback run until it finishes. Pass the same set to successive
+                callbacks to keep track of runs that outlive the callback that started them.
+        """
         self._callback = callback
         self._callback_time = callback_time
         self._event_loop = event_loop
         self._next_timeout = None
         self._running = False
         self._timeout = None
+        self._tasks = tasks if tasks is not None else set()
+
+    def pending_tasks(self):
+        """Return the callback runs that are still in flight."""
+        return list(self._tasks)
 
     def start(self):
         self._running = True
@@ -761,7 +831,9 @@ class AsyncioPeriodicCallback(object):
         if not self._running:
             return
         try:
-            asyncio.ensure_future(self._callback())
+            task = asyncio.ensure_future(self._callback())
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
         except Exception:
             raise
         finally:

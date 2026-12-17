@@ -24,6 +24,8 @@ class Effect:
     stop_event = None
     logger: logging.Logger
     task: asyncio.Task
+    # False for effects that must finish their request (a leave): shutdown waits for them instead of cancelling.
+    cancel_on_shutdown = True
 
     def set_pn(self, pubnub: PubNub):
         self.pubnub = pubnub
@@ -80,6 +82,10 @@ class HandshakeEffect(Effect):
 
         request.timetoken(0)
         response = await request.future()
+
+        if stop_event.is_set():
+            self.logger.debug('Handshake cancelled')
+            return
 
         if isinstance(response, PubNubAsyncioException):
             self.logger.warning(f'Handshake failed: {str(response)}')
@@ -313,6 +319,10 @@ class HeartbeatEffect(Effect):
 
         response = await request.future()
 
+        if stop_event.is_set():
+            self.logger.debug('Heartbeat cancelled')
+            return
+
         if isinstance(response, PubNubAsyncioException):
             self.logger.warning(f'Heartbeat failed: {str(response)}')
             reason = response.status.error_data if response.status and response.status.error_data else str(response)
@@ -346,6 +356,8 @@ class HeartbeatWaitEffect(Effect):
 
 
 class HeartbeatLeaveEffect(Effect):
+    cancel_on_shutdown = False
+
     def run(self):
         channels = self.invocation.channels
         groups = self.invocation.groups
@@ -425,6 +437,10 @@ class HeartbeatDelayedEffect(Effect):
             failed = isinstance(response, PubNubAsyncioException) or (response.status and response.status.error)
             if not failed or waited >= delay or stop_event.is_set():
                 break
+
+        if stop_event.is_set():
+            self.logger.debug('Delayed heartbeat cancelled')
+            return
 
         if isinstance(response, PubNubAsyncioException):
             self.logger.warning(f'Heartbeat failed: {str(response)}')

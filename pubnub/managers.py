@@ -57,33 +57,20 @@ class ReconnectionManager:
 
         The reconnection policy decides the delay. While presence heartbeats are enabled, the client polls at
         least once per heartbeat interval during a longer delay (see retry_wait), so it notices a restored
-        connection in time to send a heartbeat. Every wait gets its own jitter.
+        connection in time to send a heartbeat. The waits of a delay add up to it, so the time until the client
+        gives up stays that of the policy: the last wait is only as long as what is left of the delay. Every wait
+        gets its own jitter, which counts as waited time once its poll has failed.
         """
         with self._delay_lock:
-            delay = self._policy_delay()
-            wait = retry_wait(self._pubnub.config, delay)
-            self._delay_waited += wait
-            if wait < delay:
-                self._timer_interval = wait + retry_jitter()
-            else:
-                self._timer_interval = self._policy_delay(with_jitter=True)
+            delay = base_reconnection_delay(self._pubnub.config, self._connection_errors)
+            wait = min(retry_wait(self._pubnub.config, delay), max(delay - self._delay_waited, 0))
+            self._timer_interval = wait + retry_jitter()
 
-    def _policy_delay(self, with_jitter=False):
-        policy = self._pubnub.config.reconnect_policy
-        interval = self._pubnub.config.reconnection_interval
-        if policy == PNReconnectionPolicy.LINEAR:
-            delay = LinearDelay.calculate if with_jitter else LinearDelay.base
-            return delay(self._connection_errors, delay=interval)
-        delay = ExponentialDelay.calculate if with_jitter else ExponentialDelay.base
-        return delay(
-            self._connection_errors,
-            minimum_delay=interval,
-            maximum_delay=self._pubnub.config.maximum_reconnection_interval
-        )
-
-    def _reset_delay(self):
+    def _reset_outage(self):
+        """Count the next outage from its first delay, whatever the last one left behind."""
         with self._delay_lock:
             self._delay_waited = 0
+            self._connection_errors = 0
 
     def _register_failed_poll(self):
         """Count a failed poll towards the retry limit once the waits of the current delay add up to it.
@@ -92,7 +79,8 @@ class ReconnectionManager:
         failed poll counts when the wait is not capped.
         """
         with self._delay_lock:
-            delay = self._policy_delay()
+            delay = base_reconnection_delay(self._pubnub.config, self._connection_errors)
+            self._delay_waited += self._timer_interval or 0
             if retry_wait(self._pubnub.config, delay) >= delay or self._delay_waited >= delay:
                 self._delay_waited = 0
                 self._connection_errors += 1
@@ -172,6 +160,19 @@ class ExponentialDelay:
     @classmethod
     def calculate(cls, attempt: int, minimum_delay=None, maximum_delay=None) -> float:
         return cls.base(attempt, minimum_delay, maximum_delay) + retry_jitter()
+
+
+def base_reconnection_delay(config, attempts):
+    """Return the delay, without jitter, that the reconnection policy of the configuration sets after `attempts`."""
+    if config.reconnect_policy == PNReconnectionPolicy.LINEAR:
+        return LinearDelay.base(attempts, delay=config.reconnection_interval)
+    return ExponentialDelay.base(attempts, minimum_delay=config.reconnection_interval,
+                                 maximum_delay=config.maximum_reconnection_interval)
+
+
+def reconnection_delay(config, attempts):
+    """Return the delay of the reconnection policy of the configuration, with jitter."""
+    return base_reconnection_delay(config, attempts) + retry_jitter()
 
 
 class StateManager:

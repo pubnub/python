@@ -358,7 +358,7 @@ class AsyncioReconnectionManager(ReconnectionManager):
             logger.warning("reconnection policy is disabled, please handle reconnection manually.")
             return
 
-        self._reset_delay()
+        self._reset_outage()
         self._task = asyncio.ensure_future(self._register_heartbeat_timer())
 
     def stop_polling(self):

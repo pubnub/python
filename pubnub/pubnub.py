@@ -290,7 +290,7 @@ class NativeReconnectionManager(ReconnectionManager):
             return
 
         logger.debug("reconnection manager start at: %s" % utils.datetime_now())
-        self._reset_delay()
+        self._reset_outage()
         self._register_heartbeat_timer()
 
     def stop_heartbeat_timer(self):

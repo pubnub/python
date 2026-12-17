@@ -13,7 +13,8 @@ from pubnub.pubnub import PubNub
 from pubnub.event_engine.models import events, invocations
 from pubnub.models.consumer.common import PNStatus
 from pubnub.workers import BaseMessageWorker
-from pubnub.managers import LinearDelay, ExponentialDelay, retry_jitter, retry_wait
+from pubnub.managers import (LinearDelay, ExponentialDelay, base_reconnection_delay, reconnection_delay,
+                             retry_jitter, retry_wait)
 
 
 class Effect:
@@ -153,8 +154,6 @@ class ReconnectEffect(Effect):
                  invocation: Union[invocations.PNManageableInvocation, invocations.PNCancelInvocation]) -> None:
         super().__init__(pubnub_instance, event_engine_instance, invocation)
         self.reconnection_policy = pubnub_instance.config.reconnect_policy
-        self.interval = pubnub_instance.config.reconnection_interval
-        self.maximum_interval = pubnub_instance.config.maximum_reconnection_interval
 
         if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
             self.max_retry_attempts = ExponentialDelay.MAX_RETRIES
@@ -181,13 +180,7 @@ class ReconnectEffect(Effect):
         return int(self.invocation.timetoken) if self.invocation.timetoken else cursor['t']
 
     def calculate_reconnection_delay(self, attempts):
-        if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
-            delay = ExponentialDelay.calculate(
-                attempts, minimum_delay=self.interval, maximum_delay=self.maximum_interval)
-        else:
-            delay = LinearDelay.calculate(attempts, delay=self.interval)
-
-        return delay
+        return reconnection_delay(self.pubnub.config, attempts)
 
     def _should_give_up(self, attempts):
         if self.reconnection_policy is PNReconnectionPolicy.NONE:
@@ -375,8 +368,6 @@ class HeartbeatDelayedEffect(Effect):
                  invocation: Union[invocations.PNManageableInvocation, invocations.PNCancelInvocation]) -> None:
         super().__init__(pubnub_instance, event_engine_instance, invocation)
         self.reconnection_policy = pubnub_instance.config.reconnect_policy
-        self.interval = pubnub_instance.config.reconnection_interval
-        self.maximum_interval = pubnub_instance.config.maximum_reconnection_interval
 
         if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
             self.max_retry_attempts = ExponentialDelay.MAX_RETRIES
@@ -396,18 +387,7 @@ class HeartbeatDelayedEffect(Effect):
         return attempts > self.max_retry_attempts
 
     def calculate_reconnection_delay(self, attempts):
-        if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
-            delay = ExponentialDelay.calculate(
-                attempts, minimum_delay=self.interval, maximum_delay=self.maximum_interval)
-        else:
-            delay = LinearDelay.calculate(attempts, delay=self.interval)
-
-        return delay
-
-    def _policy_delay(self, attempts):
-        if self.reconnection_policy is PNReconnectionPolicy.EXPONENTIAL:
-            return ExponentialDelay.base(attempts, minimum_delay=self.interval, maximum_delay=self.maximum_interval)
-        return LinearDelay.base(attempts, delay=self.interval)
+        return reconnection_delay(self.pubnub.config, attempts)
 
     def run(self):
         if self._should_give_up(self.invocation.attempts):
@@ -430,14 +410,15 @@ class HeartbeatDelayedEffect(Effect):
         # While presence heartbeats are enabled, the heartbeat is retried at least once per heartbeat interval during
         # a longer delay (see retry_wait), so one is sent soon after the connection is back. Only the failure that
         # completes the delay is reported, so the number of attempts until give up does not change.
-        delay = self._policy_delay(attempt)
+        delay = base_reconnection_delay(self.pubnub.config, attempt)
         wait = retry_wait(self.pubnub.config, delay)
         waited = 0
         while True:
-            jittered_wait = wait + retry_jitter() if wait < delay else self.calculate_reconnection_delay(attempt)
+            # The waits add up to the delay, so the time until give up stays that of the policy. Jitter counts.
+            jittered_wait = min(wait, max(delay - waited, 0)) + retry_jitter()
             self.logger.warning(f'Will retry to Heartbeat in {jittered_wait}s')
             await asyncio.sleep(jittered_wait)
-            waited += wait
+            waited += jittered_wait
 
             request = Heartbeat(self.pubnub).channels(channels).channel_groups(groups).cancellation_event(stop_event)
             response = await request.future()

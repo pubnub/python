@@ -227,7 +227,7 @@ class TestHeartbeatDelayedEffectHeartbeat:
     async def test_delay_longer_than_heartbeat_interval_retries_once_per_interval(self):
         waits, triggered = await self.run_heartbeat(
             4, [self.failure()] * 4, enable_presence_heartbeat=True, heartbeat_interval=10)
-        assert waits == [10.0, 10.0, 10.0, 10.0]
+        assert waits == [10.0, 10.0, 10.0, 2.0]
         assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
         assert triggered[0].attempt == 4
 
@@ -237,8 +237,18 @@ class TestHeartbeatDelayedEffectHeartbeat:
         waits, _ = await self.run_heartbeat(
             3, [self.failure()] * 3, jitter=None, enable_presence_heartbeat=True, heartbeat_interval=7)
         assert len(waits) == 3
-        assert all(7 <= wait <= 8 for wait in waits)
+        assert all(7 <= wait <= 8 for wait in waits[:2])
+        assert 16 <= sum(waits) < 17
         assert len(set(waits)) > 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize('heartbeat_interval', [1, 3, 7, 10, 64])
+    async def test_waits_add_up_to_the_policy_delay(self, heartbeat_interval):
+        # The 64-second delay of the sixth attempt, whatever the heartbeat interval divides.
+        waits, triggered = await self.run_heartbeat(
+            5, [self.failure()] * 70, enable_presence_heartbeat=True, heartbeat_interval=heartbeat_interval)
+        assert sum(waits) == pytest.approx(64)
+        assert [type(event) for event in triggered] == [events.HeartbeatFailureEvent]
 
     @pytest.mark.asyncio
     async def test_heartbeat_success_ends_the_delay(self):
@@ -270,7 +280,7 @@ class TestHeartbeatDelayedEffectHeartbeat:
     async def test_any_truthy_enable_presence_heartbeat_counts_as_enabled(self):
         waits, _ = await self.run_heartbeat(
             3, [self.failure()] * 2, enable_presence_heartbeat=1, heartbeat_interval=10)
-        assert waits == [10.0, 10.0]
+        assert waits == [10.0, 6.0]
 
     @pytest.mark.asyncio
     async def test_lower_maximum_reconnection_interval_wins(self):

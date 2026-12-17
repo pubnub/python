@@ -26,7 +26,7 @@ jobs:
       max-parallel: 1
       fail-fast: true
       matrix:
-        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        python: ["3.10", "3.11", "3.12", "3.13"]
     timeout-minutes: 5
     steps:
       - name: Checkout repository
@@ -66,10 +66,10 @@ jobs:
           ref: v1
           token: ${{ secrets.GH_TOKEN }}
           path: .github/.release/actions
-      - name: Setup Python 3.9
+      - name: Setup Python 3.10
         uses: actions/setup-python@v5
         with:
-          python-version: "3.9.13"
+          python-version: "3.10"
       - name: Run mock server action
         uses: ./.github/.release/actions/actions/mock-server
         with:

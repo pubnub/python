@@ -4,6 +4,7 @@ from abc import abstractmethod, ABCMeta
 import base64
 import binascii
 import random
+import threading
 
 from cbor2 import loads
 
@@ -43,22 +44,46 @@ class ReconnectionManager:
         self._timer = None
         self._timer_interval = None
         self._connection_errors = 0
+        self._delay_waited = 0
+        # start_polling() and the time poll callbacks run on different threads in the native client.
+        self._delay_lock = threading.Lock()
 
     def set_reconnection_listener(self, reconnection_callback):
         assert isinstance(reconnection_callback, ReconnectionCallback)
         self._callback = reconnection_callback
 
     def _recalculate_interval(self):
-        policy = self._pubnub.config.reconnect_policy
-        interval = self._pubnub.config.reconnection_interval
-        if policy == PNReconnectionPolicy.LINEAR:
-            self._timer_interval = LinearDelay.calculate(self._connection_errors, delay=interval)
-        else:
-            self._timer_interval = ExponentialDelay.calculate(
-                self._connection_errors,
-                minimum_delay=interval,
-                maximum_delay=self._pubnub.config.maximum_reconnection_interval
-            )
+        """Set the wait before the next time poll.
+
+        The reconnection policy decides the delay. While presence heartbeats are enabled, the client polls at
+        least once per heartbeat interval during a longer delay (see retry_wait), so it notices a restored
+        connection in time to send a heartbeat. The waits of a delay add up to it, so the time until the client
+        gives up stays that of the policy: the last wait is only as long as what is left of the delay. Every wait
+        gets its own jitter, which counts as waited time once its poll has failed.
+        """
+        with self._delay_lock:
+            delay = base_reconnection_delay(self._pubnub.config, self._connection_errors)
+            wait = min(retry_wait(self._pubnub.config, delay), max(delay - self._delay_waited, 0))
+            self._timer_interval = wait + retry_jitter()
+
+    def _reset_outage(self):
+        """Count the next outage from its first delay, whatever the last one left behind."""
+        with self._delay_lock:
+            self._delay_waited = 0
+            self._connection_errors = 0
+
+    def _register_failed_poll(self):
+        """Count a failed poll towards the retry limit once the waits of the current delay add up to it.
+
+        A delay that is waited in one piece is over after its poll, whatever the waited time holds, so that every
+        failed poll counts when the wait is not capped.
+        """
+        with self._delay_lock:
+            delay = base_reconnection_delay(self._pubnub.config, self._connection_errors)
+            self._delay_waited += self._timer_interval or 0
+            if retry_wait(self._pubnub.config, delay) >= delay or self._delay_waited >= delay:
+                self._delay_waited = 0
+                self._connection_errors += 1
 
     def _retry_limit_reached(self):
         user_limit = self._pubnub.config.maximum_reconnection_retries
@@ -85,14 +110,39 @@ class ReconnectionManager:
             self._timer = None
 
 
+MIN_CAPPED_RETRY_WAIT = 2
+
+
+def retry_wait(config, delay):
+    """Return the wait, without jitter, before the next retry of a delay of the reconnection policy.
+
+    While presence heartbeats are enabled, the wait is at most one heartbeat interval, so that a retry is made in
+    time for a heartbeat once the connection is back. A heartbeat interval shorter than MIN_CAPPED_RETRY_WAIT
+    counts as that long: the retries of many clients must not get faster than the first delay of the default
+    policy. The caller repeats the wait until the waits add up to the delay, and only then counts a failure.
+    """
+    heartbeat_interval = config.heartbeat_interval
+    if not config.enable_presence_heartbeat or not heartbeat_interval or heartbeat_interval <= 0:
+        return delay
+    return min(delay, max(heartbeat_interval, MIN_CAPPED_RETRY_WAIT))
+
+
+def retry_jitter():
+    # Retry jitter, not security.
+    return round(random.random(), 3)  # nosec B311  # noqa: S311
+
+
 class LinearDelay:
     INTERVAL = 2
     MAX_RETRIES = 10
 
     @classmethod
+    def base(cls, attempt: int, delay=None):
+        return delay if delay is not None else cls.INTERVAL
+
+    @classmethod
     def calculate(cls, attempt: int, delay=None):
-        base = delay if delay is not None else cls.INTERVAL
-        return base + round(random.random(), 3)  # noqa: S311 retry jitter, not security
+        return cls.base(attempt, delay) + retry_jitter()
 
 
 class ExponentialDelay:
@@ -102,10 +152,27 @@ class ExponentialDelay:
     MAX_BACKOFF = 150
 
     @classmethod
-    def calculate(cls, attempt: int, minimum_delay=None, maximum_delay=None) -> float:
+    def base(cls, attempt: int, minimum_delay=None, maximum_delay=None):
         min_delay = minimum_delay if minimum_delay is not None else cls.MIN_DELAY
         max_backoff = maximum_delay if maximum_delay is not None else cls.MAX_BACKOFF
-        return min(max_backoff, min_delay * (2 ** attempt)) + round(random.random(), 3)  # noqa: S311
+        return min(max_backoff, min_delay * (2 ** attempt))
+
+    @classmethod
+    def calculate(cls, attempt: int, minimum_delay=None, maximum_delay=None) -> float:
+        return cls.base(attempt, minimum_delay, maximum_delay) + retry_jitter()
+
+
+def base_reconnection_delay(config, attempts):
+    """Return the delay, without jitter, that the reconnection policy of the configuration sets after `attempts`."""
+    if config.reconnect_policy == PNReconnectionPolicy.LINEAR:
+        return LinearDelay.base(attempts, delay=config.reconnection_interval)
+    return ExponentialDelay.base(attempts, minimum_delay=config.reconnection_interval,
+                                 maximum_delay=config.maximum_reconnection_interval)
+
+
+def reconnection_delay(config, attempts):
+    """Return the delay of the reconnection policy of the configuration, with jitter."""
+    return base_reconnection_delay(config, attempts) + retry_jitter()
 
 
 class StateManager:

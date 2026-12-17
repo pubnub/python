@@ -324,14 +324,33 @@ class AsyncioReconnectionManager(ReconnectionManager):
             await asyncio.sleep(self._timer_interval)
             logger.debug("reconnect loop at: %s" % utils.datetime_now())
 
-            try:
-                await self._pubnub.time().future()
-                self._connection_errors = 1
+            if await self._network_is_back():
+                self._connection_errors = 0
                 self._callback.on_reconnect()
                 break
-            except Exception:
-                logger.debug("reconnect interval increment at: %s" % utils.datetime_now())
-                self._connection_errors += 1
+
+            logger.debug("reconnect interval increment at: %s" % utils.datetime_now())
+            self._register_failed_poll()
+
+    async def _network_is_back(self):
+        """Poll the time endpoint once.
+
+        Returns:
+            True if the poll succeeded, False if it failed.
+
+        Raises:
+            asyncio.CancelledError: if the poll was cancelled, so the reconnection task ends.
+        """
+        try:
+            envelope = await self._pubnub.time().future()
+        except Exception:
+            return False
+
+        # request_future() returns failures instead of raising them
+        if envelope.status.category == PNStatusCategory.PNCancelledCategory:
+            raise asyncio.CancelledError()
+
+        return not (envelope.is_error() or envelope.status.is_error())
 
     def start_polling(self):
         """Start the reconnection polling process."""
@@ -339,6 +358,7 @@ class AsyncioReconnectionManager(ReconnectionManager):
             logger.warning("reconnection policy is disabled, please handle reconnection manually.")
             return
 
+        self._reset_outage()
         self._task = asyncio.ensure_future(self._register_heartbeat_timer())
 
     def stop_polling(self):
@@ -481,6 +501,10 @@ class AsyncioSubscriptionManager(SubscriptionManager):
 
     def _register_heartbeat_timer(self):
         super(AsyncioSubscriptionManager, self)._register_heartbeat_timer()
+
+        config = self._pubnub.config
+        if config.enable_presence_heartbeat is not True or config.heartbeat_interval <= 0:
+            return
 
         self._heartbeat_periodic_callback = AsyncioPeriodicCallback(
             self._perform_heartbeat_loop,

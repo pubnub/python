@@ -466,10 +466,13 @@ async def test_subscribe_failing_reconnect_policy_none():
 @pytest.mark.asyncio
 async def test_subscribe_failing_reconnect_policy_linear():
     # we don't test the actual delay calculation here, just everything around it
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
         config = pnconf_env_copy(enable_subscribe=True,
                                  uuid="test-subscribe-failing-reconnect-policy-linear",
                                  reconnect_policy=PNReconnectionPolicy.LINEAR,
@@ -484,16 +487,19 @@ async def test_subscribe_failing_reconnect_policy_linear():
                and listener.status_result.category == PNStatusCategory.PNConnectionErrorCategory:
                 break
             await asyncio.sleep(0.5)
-        assert calculate_mock.call_count == LinearDelay.MAX_RETRIES
+        assert len(attempts) == LinearDelay.MAX_RETRIES
 
 
 @pytest.mark.asyncio
 async def test_subscribe_failing_reconnect_policy_exponential():
     # we don't test the actual delay calculation here, just everything around it
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.ExponentialDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.ExponentialDelay.base', wraps=mock_base):
         config = pnconf_env_copy(enable_subscribe=True,
                                  uuid="test-subscribe-failing-reconnect-policy-exponential",
                                  reconnect_policy=PNReconnectionPolicy.EXPONENTIAL,
@@ -508,16 +514,19 @@ async def test_subscribe_failing_reconnect_policy_exponential():
                and listener.status_result.category == PNStatusCategory.PNConnectionErrorCategory:
                 break
             await asyncio.sleep(0.5)
-        assert calculate_mock.call_count == ExponentialDelay.MAX_RETRIES
+        assert len(attempts) == ExponentialDelay.MAX_RETRIES
 
 
 @pytest.mark.asyncio
 async def test_subscribe_failing_reconnect_policy_linear_with_max_retries():
     # we don't test the actual delay calculation here, just everything around it
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
         config = pnconf_env_copy(enable_subscribe=True, maximum_reconnection_retries=3,
                                  uuid="test-subscribe-failing-reconnect-policy-linear-with-max-retries",
                                  reconnect_policy=PNReconnectionPolicy.LINEAR,
@@ -532,16 +541,19 @@ async def test_subscribe_failing_reconnect_policy_linear_with_max_retries():
                and listener.status_result.category == PNStatusCategory.PNConnectionErrorCategory:
                 break
             await asyncio.sleep(0.5)
-        assert calculate_mock.call_count == 3
+        assert len(attempts) == 3
 
 
 @pytest.mark.asyncio
 async def test_subscribe_failing_reconnect_policy_exponential_with_max_retries():
     # we don't test the actual delay calculation here, just everything around it
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.ExponentialDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.ExponentialDelay.base', wraps=mock_base):
         config = pnconf_env_copy(enable_subscribe=True, maximum_reconnection_retries=3,
                                  uuid="test-subscribe-failing-reconnect-policy-exponential-with-max-retries",
                                  reconnect_policy=PNReconnectionPolicy.EXPONENTIAL,
@@ -556,16 +568,19 @@ async def test_subscribe_failing_reconnect_policy_exponential_with_max_retries()
                and listener.status_result.category == PNStatusCategory.PNConnectionErrorCategory:
                 break
             await asyncio.sleep(0.5)
-        assert calculate_mock.call_count == 3
+        assert len(attempts) == 3
 
 
 @pytest.mark.asyncio
 async def test_subscribe_failing_reconnect_policy_linear_with_custom_interval():
     # we don't test the actual delay calculation here, just everything around it
-    def mock_calculate(*args, **kwargs):
+    attempts = set()
+
+    def mock_base(attempt, *args, **kwargs):
+        attempts.add(attempt)
         return 0.2
 
-    with patch('pubnub.managers.LinearDelay.calculate', wraps=mock_calculate) as calculate_mock:
+    with patch('pubnub.managers.LinearDelay.base', wraps=mock_base):
         config = pnconf_env_copy(enable_subscribe=True, maximum_reconnection_retries=3, reconnection_interval=1,
                                  uuid="test-subscribe-failing-reconnect-policy-linear-with-max-retries",
                                  reconnect_policy=PNReconnectionPolicy.LINEAR,
@@ -580,4 +595,4 @@ async def test_subscribe_failing_reconnect_policy_linear_with_custom_interval():
                and listener.status_result.category == PNStatusCategory.PNConnectionErrorCategory:
                 break
             await asyncio.sleep(0.5)
-        assert calculate_mock.call_count == 3
+        assert len(attempts) == 3

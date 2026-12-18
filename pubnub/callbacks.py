@@ -1,4 +1,15 @@
+import logging
 from abc import ABCMeta, abstractmethod
+
+
+logger = logging.getLogger('pubnub')
+
+
+def _invoke_listener(listener, method, *args):
+    try:
+        getattr(listener, method)(*args)
+    except Exception:
+        logger.exception('Error in subscription listener %s.%s', type(listener).__name__, method)
 
 
 class PNCallback(object):

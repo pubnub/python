@@ -29,4 +29,5 @@ sleep(3)
 
 # fetching messages
 messages = pn.fetch_messages().channels(channel).sync()
-pprint([message.__dict__ for message in messages.result.channels[channel]])
+for channel_messages in messages.result.channels.values():
+    pprint([message.__dict__ for message in channel_messages])

@@ -12,5 +12,6 @@ config.cipher_key = "my_cipher_key"
 pubnub = PubNub(config)
 
 messages = pubnub.fetch_messages().channels('example').count(30).decrypt_messages().sync()
-for msg in messages.result.channels['example']:
-    print(msg.message, f' !! Error during decryption: {msg.error}' if msg.error else '')
+for channel_messages in messages.result.channels.values():
+    for msg in channel_messages:
+        print(msg.message, f' !! Error during decryption: {msg.error}' if msg.error else '')

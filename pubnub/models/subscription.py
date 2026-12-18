@@ -48,10 +48,11 @@ class PNEventEmitter:
                 return getattr(message, 'subscription', None) == self.name
 
     def presence(self, presence):
-        if not hasattr(self, 'on_presence') or not (hasattr(self, 'with_presence') and self.with_presence):
+        if not hasattr(self, 'on_presence'):
             return
 
-        if self.is_matching_listener(presence) and hasattr(self, 'on_presence'):
+        subscriptions = self.subscriptions if isinstance(self, PubNubSubscriptionSet) else (self,)
+        if any(item.with_presence and item.is_matching_listener(presence) for item in subscriptions):
             self.on_presence(presence)
 
     def message(self, message):
@@ -216,8 +217,6 @@ class PNSubscriptionRegistry:
             self.subscription_registry_callback = PNSubscriptionRegistryCallback(self)
             self.pubnub.add_listener(self.subscription_registry_callback)
 
-        self.with_presence = any(sub.with_presence for sub in self.subscriptions)
-
         names_changed = []
         if isinstance(subscription, PubNubSubscriptionSet):
             for subscription_part in subscription.subscriptions:
@@ -225,6 +224,7 @@ class PNSubscriptionRegistry:
         else:
             names_changed.append(self.__add_subscription(subscription))
 
+        self.with_presence = any(sub.with_presence for sub in self.subscriptions)
         tt = self.pubnub._subscription_manager._timetoken
         if subscription.timetoken:
             tt = max(subscription.timetoken, self.pubnub._subscription_manager._timetoken)
@@ -234,7 +234,7 @@ class PNSubscriptionRegistry:
                 channels=self.get_subscribed_channels(),
                 channel_groups=self.get_subscribed_channel_groups(),
                 timetoken=tt,
-                presence_enabled=self.with_presence,
+                presence_enabled=False,
             )
             self.pubnub._subscription_manager.adapt_subscribe_builder(subscribe_operation)
         return names_changed

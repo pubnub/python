@@ -185,9 +185,11 @@ def main() -> None:
         .count(1)\
         .sync()
 
-    assert len(fetch_result.result.channels) == 1, "Expected history for one channel"
+    if len(fetch_result.result.channels) != 1:
+        raise RuntimeError("Expected history for one channel")
     (messages,) = fetch_result.result.channels.values()
-    assert len(messages) == 1, "Message not found in history"
+    if len(messages) != 1:
+        raise RuntimeError("Message not found in history")
     print(f"Fetched message with reactions: {messages[0].__dict__}")
     assert hasattr(messages[0], 'actions'), "Message actions not included in response"
     assert len(messages[0].actions) >= 2, "Unexpected number of actions in history"

@@ -162,7 +162,7 @@ class PubNubCore:
     and dealing with access control.
     """
 
-    SDK_VERSION: str = "10.4.0"
+    SDK_VERSION: str = "10.9.3"
     SDK_NAME: str = "PubNub-Python"
 
     TIMESTAMP_DIVIDER: int = 1000

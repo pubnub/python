@@ -32,6 +32,7 @@ def make_manager(cls, config):
     manager._stop_heartbeat_timer = MagicMock()
     manager._perform_heartbeat_loop = MagicMock()
     manager._heartbeat_periodic_callback = None
+    manager._heartbeat_run_tasks = set()
     return manager
 
 

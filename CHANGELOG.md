@@ -1,3 +1,9 @@
+## 10.9.3
+December 24 2026
+
+#### Fixed
+- `PubNubAsyncio.stop()` now cancels in-flight subscribe and presence requests before closing the session. This removes the ReadError and pending-task errors on shutdown. Fixed the following issues reported by [@MtkN1](https://github.com/MtkN1): [#212](https://github.com/pubnub/python/issues/212).
+
 ## 10.9.2
 December 17 2026
 

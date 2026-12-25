@@ -24,10 +24,11 @@ class WallClockTimeoutError(asyncio.TimeoutError):
 
 class PubNubAsyncHTTPTransport(httpx.AsyncHTTPTransport):
     is_closed = False
+    close_task = None
 
     def close(self):
         self.is_closed = True
-        asyncio.create_task(super().aclose())
+        self.close_task = asyncio.create_task(super().aclose())
 
 
 class AsyncHttpxRequestHandler(BaseRequestHandler):
@@ -51,6 +52,11 @@ class AsyncHttpxRequestHandler(BaseRequestHandler):
         if self._session is not None:
             self._connector.close()
             await self._session.aclose()
+            # `close()` is synchronous and only schedules the transport shutdown. Wait for it, otherwise the task
+            # outlives the session and is reported as "Task was destroyed but it is pending!" when the loop closes.
+            close_task = getattr(self._connector, 'close_task', None)
+            if close_task is not None:
+                await asyncio.gather(close_task, return_exceptions=True)
 
     async def set_connector(self, connector):
         await self._session.aclose()

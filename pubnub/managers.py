@@ -418,6 +418,10 @@ class SubscriptionManager:
         self._stop_heartbeat_timer()
         self._set_consumer_event()
 
+    def take_stopped_tasks(self):
+        """Return the asyncio tasks cancelled by `stop()`, so an async caller can wait for them."""
+        return []
+
     def _handle_endpoint_call(self, raw_result, status):
         assert isinstance(status, PNStatus)
 

@@ -61,6 +61,13 @@ class PNHistoryItemResult(object):
 
 
 class PNFetchMessagesResult(object):
+    """Message batches keyed exactly as returned by the service.
+
+    A key can be URL-encoded. For a single-channel fetch, iterate over
+    ``result.channels.values()`` rather than indexing by the requested name.
+    For multiple channels, keep the returned keys distinct: ``bay%234``
+    could be a literal name or the encoded form of ``bay#4``.
+    """
 
     def __init__(self, channels, start_timetoken, end_timetoken, error: Exception = None):
         self.channels = channels

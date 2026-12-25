@@ -1,5 +1,7 @@
 from random import randrange
 
+import pytest
+
 from pubnub.pubnub import PubNub
 from tests.helper import pnconf_file_copy
 
@@ -14,6 +16,32 @@ EXPECTED_DEFAULT_MESSAGES_WITH_ACTIONS = 25
 
 
 class TestFetchMessages:
+    @pytest.mark.parametrize('channels', [['bay#4'], ['bay%234'], ['bay#4', 'bay%234']])
+    def test_preserves_response_key_without_guessing_channel_name(self, channels):
+        endpoint = pubnub.fetch_messages(channels=channels)
+        endpoint.validate_params()
+        result = endpoint.create_response({'channels': {
+            'bay%234': [{'message': 'hello', 'timetoken': '1'}],
+        }})
+
+        assert list(result.channels) == ['bay%234']
+        (messages,) = result.channels.values()
+        assert messages[0].message == 'hello'
+
+    def test_preserves_distinct_channel_keys_with_percent_escapes(self):
+        endpoint = pubnub.fetch_messages(channels=['bay#4', 'bay%234'])
+        endpoint.validate_params()
+        assert endpoint.build_path().endswith('/channel/bay%234,bay%25234')
+
+        result = endpoint.create_response({'channels': {
+            'bay%234': [{'message': 'first', 'timetoken': '1'}],
+            'bay%25234': [{'message': 'second', 'timetoken': '2'}],
+        }})
+
+        assert set(result.channels) == {'bay%234', 'bay%25234'}
+        assert result.channels['bay%234'][0].message == 'first'
+        assert result.channels['bay%25234'][0].message == 'second'
+
     def test_single_channel_always_pass_max_when_in_bounds(self):
         # given
         expected_max_value = randrange(1, MAX_FOR_FETCH_MESSAGES + 1)

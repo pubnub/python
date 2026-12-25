@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import List, Optional, Union
 
-from pubnub.callbacks import SubscribeCallback
+from pubnub.callbacks import SubscribeCallback, _invoke_listener
 from pubnub.dtos import SubscribeOperation, UnsubscribeOperation
 
 
@@ -335,9 +335,9 @@ class PNSubscriptionRegistryCallback(SubscribeCallback):
         # (pubnub, event). Subscriptions and subscription sets take only the event.
         for listener in self.subscription_registry.get_all_listeners():
             if isinstance(listener, SubscribeCallback):
-                getattr(listener, callback_name)(pubnub, event)
+                _invoke_listener(listener, callback_name, pubnub, event)
             else:
-                getattr(listener, emitter_name)(event)
+                _invoke_listener(listener, emitter_name, event)
 
     def status(self, _, status):
         pass

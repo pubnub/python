@@ -1,10 +1,21 @@
+import asyncio
+from queue import Queue
+from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
+
+from pubnub.callbacks import SubscribeCallback
+from pubnub.managers import ListenerManager
 from pubnub.models.consumer.objects_v2.channel import PNChannelMetadataResult
 from pubnub.models.consumer.objects_v2.memberships import PNMembershipResult
 from pubnub.models.consumer.objects_v2.uuid import PNUUIDMetadataResult
 from pubnub.models.consumer.pubsub import PNMessageActionResult
 from pubnub.models.server.subscribe import SubscribeMessage
+from pubnub.models.subscription import PNSubscriptionRegistryCallback
+from pubnub.pubnub import NativeSubscribeMessageWorker
+from pubnub.pubnub_asyncio import AsyncioSubscribeMessageWorker
 from pubnub.workers import BaseMessageWorker
 
 
@@ -44,6 +55,84 @@ def envelope(channel, payload, message_type, subscription=None):
     if subscription is not None:
         json_input['b'] = subscription
     return SubscribeMessage.from_json(json_input)
+
+
+def message_listeners(client):
+    manager = ListenerManager(client)
+    failing = Mock(spec=SubscribeCallback)
+    failing.message.side_effect = [ValueError('invalid application data'), None]
+    healthy = Mock(spec=SubscribeCallback)
+    manager.add_listener(failing)
+    manager.add_listener(healthy)
+    return manager, failing, healthy
+
+
+@pytest.mark.timeout(5)
+def test_native_worker_continues_after_listener_error(caplog):
+    client = SimpleNamespace(config=SimpleNamespace(cipher_key=None))
+    manager, failing, healthy = message_listeners(client)
+    queue = Queue()
+    stopped = Event()
+    queue.put(envelope('room', 'first', 0))
+    queue.put(envelope('room', 'second', 0))
+
+    def stop_after_second_message(_, result):
+        if result.message == 'second':
+            stopped.set()
+
+    healthy.message.side_effect = stop_after_second_message
+
+    NativeSubscribeMessageWorker(client, manager, queue, stopped).run()
+
+    assert queue.unfinished_tasks == 0
+    assert any(record.exc_info and record.exc_info[0] is ValueError for record in caplog.records)
+    assert failing.message.call_count == 2
+    assert [call.args[1].message for call in healthy.message.call_args_list] == ['first', 'second']
+
+
+def test_registry_isolates_each_listener_and_subscription_emitter():
+    client = object()
+    event = object()
+    callback = Mock(spec=SubscribeCallback)
+    callback.channel.side_effect = ValueError('listener failed')
+    emitter = Mock()
+    emitter.channel_metadata.side_effect = ValueError('emitter failed')
+    healthy = Mock(spec=SubscribeCallback)
+    registry = Mock()
+    registry.get_all_listeners.return_value = [callback, emitter, healthy]
+
+    PNSubscriptionRegistryCallback(registry).channel(client, event)
+
+    emitter.channel_metadata.assert_called_once_with(event)
+    healthy.channel.assert_called_once_with(client, event)
+
+
+def test_listener_cancellation_propagates():
+    manager = ListenerManager(object())
+    callback = Mock(spec=SubscribeCallback)
+    callback.message.side_effect = asyncio.CancelledError()
+    manager.add_listener(callback)
+
+    with pytest.raises(asyncio.CancelledError):
+        manager.announce_message(object())
+
+
+@pytest.mark.asyncio
+async def test_asyncio_worker_continues_after_listener_error():
+    client = SimpleNamespace(config=SimpleNamespace(cipher_key=None))
+    manager, failing, healthy = message_listeners(client)
+    queue = asyncio.Queue()
+    queue.put_nowait(envelope('room', 'first', 0))
+    queue.put_nowait(envelope('room', 'second', 0))
+    worker = asyncio.create_task(AsyncioSubscribeMessageWorker(client, manager, queue, None).run())
+    try:
+        await asyncio.wait_for(queue.join(), timeout=1)
+    finally:
+        worker.cancel()
+        await worker
+
+    assert failing.message.call_count == 2
+    assert [call.args[1].message for call in healthy.message.call_args_list] == ['first', 'second']
 
 
 def action_payload(event):

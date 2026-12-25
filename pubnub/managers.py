@@ -13,7 +13,7 @@ from pubnub.enums import PNStatusCategory, PNReconnectionPolicy
 from pubnub.models.consumer.common import PNStatus
 from pubnub.models.server.subscribe import SubscribeEnvelope
 from pubnub.dtos import SubscribeOperation, UnsubscribeOperation
-from pubnub.callbacks import SubscribeCallback, ReconnectionCallback
+from pubnub.callbacks import SubscribeCallback, ReconnectionCallback, _invoke_listener
 from pubnub.models.subscription_item import SubscriptionItem
 from pubnub.errors import PNERR_INVALID_ACCESS_TOKEN
 from pubnub.exceptions import PubNubException
@@ -275,41 +275,36 @@ class ListenerManager:
         assert isinstance(listener, SubscribeCallback)
         self._listeners.remove(listener)
 
-    def announce_status(self, status):
+    def _announce(self, method, event):
         for callback in self._listeners:
-            callback.status(self._pubnub, status)
+            _invoke_listener(callback, method, self._pubnub, event)
+
+    def announce_status(self, status):
+        self._announce('status', status)
 
     def announce_message(self, message):
-        for callback in self._listeners:
-            callback.message(self._pubnub, message)
+        self._announce('message', message)
 
     def announce_signal(self, signal):
-        for callback in self._listeners:
-            callback.signal(self._pubnub, signal)
+        self._announce('signal', signal)
 
     def announce_channel(self, channel):
-        for callback in self._listeners:
-            callback.channel(self._pubnub, channel)
+        self._announce('channel', channel)
 
     def announce_uuid(self, uuid):
-        for callback in self._listeners:
-            callback.uuid(self._pubnub, uuid)
+        self._announce('uuid', uuid)
 
     def announce_membership(self, membership):
-        for callback in self._listeners:
-            callback.membership(self._pubnub, membership)
+        self._announce('membership', membership)
 
     def announce_message_action(self, message_action):
-        for callback in self._listeners:
-            callback.message_action(self._pubnub, message_action)
+        self._announce('message_action', message_action)
 
     def announce_presence(self, presence):
-        for callback in self._listeners:
-            callback.presence(self._pubnub, presence)
+        self._announce('presence', presence)
 
     def announce_file_message(self, file_message):
-        for callback in self._listeners:
-            callback.file(self._pubnub, file_message)
+        self._announce('file', file_message)
 
 
 class SubscriptionManager:

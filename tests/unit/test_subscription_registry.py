@@ -1,8 +1,9 @@
 from pubnub.callbacks import SubscribeCallback
+from pubnub.managers import StateManager
 from pubnub.models.consumer.objects_v2.channel import PNChannelMetadataResult
 from pubnub.models.consumer.objects_v2.memberships import PNMembershipResult
 from pubnub.models.consumer.objects_v2.uuid import PNUUIDMetadataResult
-from pubnub.models.consumer.pubsub import PNFileMessageResult, PNMessageResult
+from pubnub.models.consumer.pubsub import PNFileMessageResult, PNMessageResult, PNPresenceEventResult
 from pubnub.models.subscription import (
     PNSubscriptionRegistry, PNSubscriptionType, PubNubChannel, PubNubChannelGroup, PubNubSubscriptionSet,
     PubNubUserMetadata
@@ -66,6 +67,12 @@ class RecordingCallback(SubscribeCallback):
 
 def message_on(channel, text='hello'):
     return PNMessageResult(message=text, subscription=None, channel=channel, timetoken=17000000000000000)
+
+
+def presence_on(channel, subscription=None):
+    return PNPresenceEventResult(event='join', uuid='user', timestamp=1700000000, occupancy=1,
+                                 subscription=subscription, channel=channel, timetoken=17000000000000000,
+                                 state=None, join=None, leave=None, timeout=None)
 
 
 def app_context_event(result_class, channel):
@@ -318,6 +325,69 @@ def test_events_reach_subscription_set_listeners():
     callback.file(pubnub, file_message)
 
     assert received == [membership_event, file_message]
+
+
+def test_adding_plain_subscriptions_does_not_expand_presence_names_again():
+    pubnub = FakePubNub()
+    pubnub.subscription_set([
+        pubnub.channel('room').subscription(with_presence=True),
+        PubNubChannelGroup(pubnub, 'team').subscription(with_presence=True)
+    ]).subscribe()
+    pubnub.subscription_set([
+        pubnub.channel('plain').subscription(),
+        PubNubChannelGroup(pubnub, 'other').subscription()
+    ]).subscribe()
+
+    operations = pubnub._subscription_manager.subscribe_operations
+    state = StateManager()
+    for operation in operations:
+        state.adapt_subscribe_builder(operation)
+    expected_channels = ['room', 'room-pnpres', 'plain']
+    expected_groups = ['team', 'team-pnpres', 'other']
+    assert operations[-1].channels_with_pressence == expected_channels
+    assert operations[-1].groups_with_pressence == expected_groups
+    assert state.prepare_channel_list(True) == expected_channels
+    assert state.prepare_channel_group_list(True) == expected_groups
+
+
+def test_set_delivers_presence_only_for_members_that_requested_it():
+    pubnub = FakePubNub()
+    received = []
+    enabled = pubnub.channel('room').subscription(with_presence=True)
+    subscription_set = pubnub.subscription_set([enabled, pubnub.channel('other').subscription()])
+    subscription_set.on_presence = received.append
+    subscription_set.subscribe()
+    pubnub.channel('other').subscription(with_presence=True).subscribe()
+    callback = registry_callback(pubnub)
+
+    joined = presence_on('room')
+    callback.presence(pubnub, joined)
+    callback.presence(pubnub, presence_on('other'))
+    callback.presence(pubnub, presence_on('unrelated'))
+    subscription_set.unsubscribe()
+    callback.presence(pubnub, presence_on('room'))
+
+    assert received == [joined]
+
+
+def test_set_delivers_group_presence_once_even_with_overlapping_channel():
+    pubnub = FakePubNub()
+    received = []
+    subscription_set = pubnub.subscription_set([
+        PubNubChannelGroup(pubnub, 'team').subscription(with_presence=True),
+        pubnub.channel('room').subscription(with_presence=True)
+    ])
+    subscription_set.on_presence = received.append
+    subscription_set.subscribe()
+    callback = registry_callback(pubnub)
+
+    group_only = presence_on('other', 'team')
+    both = presence_on('room', 'team')
+    callback.presence(pubnub, group_only)
+    callback.presence(pubnub, both)
+    callback.presence(pubnub, presence_on('other', 'another-team'))
+
+    assert received == [group_only, both]
 
 
 def test_subscribe_callback_added_to_subscription_gets_pubnub_argument():

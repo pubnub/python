@@ -83,8 +83,8 @@ async def start_client():
         await client.stop()
 
 
-# What brings the heartbeat engine to each state that an app can reach while it is subscribed, and keeps it there:
-# the outcome of the heartbeats, and the reconnection policy.
+# What brings the heartbeat engine to each state that handles an unsubscribe and that an app can reach, and keeps it
+# there: the outcome of the heartbeats, and the reconnection policy.
 ENGINE_STATES = {
     'HeartbeatingState': ('stays open', PNReconnectionPolicy.EXPONENTIAL),
     'HeartbeatCooldownState': ('succeeds', PNReconnectionPolicy.EXPONENTIAL),
@@ -174,14 +174,19 @@ async def test_a_stopped_engine_keeps_up_with_what_is_subscribed(start_client):
     engine = pubnub._subscription_manager.presence_engine
     pubnub.subscribe().channels('a').execute()
     await wait_for_state(pubnub, 'HeartbeatCooldownState')
-    # Nothing in the SDK stops and resumes the engine yet, so the test does.
+    # Nothing in the SDK stops and resumes the engine yet, so the test does. The event lacks the `suppress_leave` that
+    # its handlers read, so it is set here.
     disconnect = events.HeartbeatDisconnectEvent(channels=['a'], groups=[])
     disconnect.suppress_leave = True
     engine.trigger(disconnect)
     assert engine.get_state_name() == 'HeartbeatStoppedState'
 
     pubnub.subscribe().channels(['b', 'c']).channel_groups(['g', 'h']).execute()
-    pubnub.unsubscribe().channels('b').channel_groups('g').execute()
+    # The engine is not told of what is subscribed while the interval is 0.
+    pubnub.config.heartbeat_interval = 0
+    pubnub.subscribe().channels('d').channel_groups('i').execute()
+    pubnub.config.heartbeat_interval = 100
+    pubnub.unsubscribe().channels(['b', 'd']).channel_groups(['g', 'i']).execute()
     engine.trigger(events.HeartbeatReconnectEvent())
 
     assert await next_heartbeat(pubnub) == ('a,c', 'h')

@@ -109,7 +109,7 @@ class AsyncAiohttpRequestHandler(BaseRequestHandler):
             raise
 
         if not options.non_json_response:
-            body = await response.text()
+            body = await response.read()
         else:
             if isinstance(response.content, bytes):
                 body = response.content  # TODO: simplify this logic within the v5 release
@@ -156,11 +156,6 @@ class AsyncAiohttpRequestHandler(BaseRequestHandler):
                     if response.status == 599 and len(body) > 0:
                         data = body
                     else:
-                        raise
-                except TypeError:
-                    try:
-                        data = json.loads(body.decode("utf-8"))
-                    except ValueError:
                         raise create_exception(
                             category=status_category,
                             response=response,
@@ -168,6 +163,7 @@ class AsyncAiohttpRequestHandler(BaseRequestHandler):
                             exception=PubNubException(
                                 pn_error=PNERR_JSON_DECODING_FAILED,
                                 errormsg='json decode error',
+                                status_code=response.status
                             )
                         )
         else:

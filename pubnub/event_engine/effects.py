@@ -12,6 +12,7 @@ from pubnub.models.server.subscribe import SubscribeMessage
 from pubnub.pubnub import PubNub
 from pubnub.event_engine.models import events, invocations
 from pubnub.models.consumer.common import PNStatus
+from pubnub.models.consumer.pn_error_data import PNErrorData
 from pubnub.workers import BaseMessageWorker
 from pubnub.managers import (LinearDelay, ExponentialDelay, base_reconnection_delay, reconnection_delay,
                              retry_jitter, retry_wait)
@@ -152,6 +153,13 @@ class ReceiveMessagesEffect(Effect):
         self.stop_event.set()
 
 
+def is_refusal(reason: Union[PNErrorData, str]) -> bool:
+    """Whether a request failed with a 4xx, which another try gets again. Only 429 asks for a later try."""
+    exception = reason.exception if isinstance(reason, PNErrorData) else None
+    status_code = exception.get_status_code() if isinstance(exception, PubNubException) else 0
+    return 400 <= status_code < 500 and status_code != 429
+
+
 class ReconnectEffect(Effect):
     invocation: invocations.ReconnectInvocation
     reconnection_policy: PNReconnectionPolicy
@@ -195,8 +203,14 @@ class ReconnectEffect(Effect):
             return False
         return attempts > self.max_retry_attempts
 
+    def _end_attempt(self, reason: Union[PNErrorData, str], attempt: int):
+        # A refusal gives up here and not when the next attempt is due: a failure once connected is reported to the
+        # app, and giving up after it would report the same refusal again.
+        report = self.give_up if is_refusal(reason) else self.failure
+        report(reason, attempt, self.get_timetoken())
+
     def run(self):
-        if self._should_give_up(self.invocation.attempts):
+        if is_refusal(self.invocation.reason) or self._should_give_up(self.invocation.attempts):
             self.give_up(reason=self.invocation.reason, attempt=self.invocation.attempts)
         else:
             attempts = self.invocation.attempts
@@ -228,11 +242,11 @@ class ReconnectEffect(Effect):
         if isinstance(response, PubNubAsyncioException):
             self.logger.warning(f'Reconnect failed: {str(response)}')
             reason = response.status.error_data if response.status and response.status.error_data else str(response)
-            self.failure(reason, attempt, self.get_timetoken())
+            self._end_attempt(reason, attempt)
 
         elif response.status.error:
             self.logger.warning(f'Reconnect failed: {response.status.error_data.__dict__}')
-            self.failure(response.status.error_data, attempt, self.get_timetoken())
+            self._end_attempt(response.status.error_data, attempt)
         elif 't' in response.result:
             cursor = response.result['t']
             timetoken = self.get_success_timetoken(cursor)

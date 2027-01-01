@@ -182,6 +182,7 @@ async def test_an_idle_engine_sends_the_leave_of_what_was_added_while_heartbeats
     await wait_until(lambda: len(pubnub._request_handler.leaves) == 2)
 
     assert pubnub._request_handler.leaves == [('a', ''), ('b', 'g')]
+    assert pubnub._subscription_manager.presence_engine.get_state_name() == 'HeartbeatInactiveState'
 
 
 @pytest.mark.asyncio

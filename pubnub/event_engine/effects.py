@@ -154,7 +154,7 @@ class ReceiveMessagesEffect(Effect):
 
 
 def is_refusal(reason: Union[PNErrorData, str]) -> bool:
-    """Whether a request failed with a 4xx, which another try gets again. Only 429 asks for a later try."""
+    """Whether the server refused the request with a 4xx other than 429, so another try would get the same answer."""
     exception = reason.exception if isinstance(reason, PNErrorData) else None
     status_code = exception.get_status_code() if isinstance(exception, PubNubException) else 0
     return 400 <= status_code < 500 and status_code != 429
@@ -203,7 +203,7 @@ class ReconnectEffect(Effect):
             return False
         return attempts > self.max_retry_attempts
 
-    def _end_attempt(self, reason: Union[PNErrorData, str], attempt: int):
+    def _report_failed_attempt(self, reason: Union[PNErrorData, str], attempt: int):
         # A refusal gives up here and not when the next attempt is due: a failure once connected is reported to the
         # app, and giving up after it would report the same refusal again.
         report = self.give_up if is_refusal(reason) else self.failure
@@ -242,11 +242,11 @@ class ReconnectEffect(Effect):
         if isinstance(response, PubNubAsyncioException):
             self.logger.warning(f'Reconnect failed: {str(response)}')
             reason = response.status.error_data if response.status and response.status.error_data else str(response)
-            self._end_attempt(reason, attempt)
+            self._report_failed_attempt(reason, attempt)
 
         elif response.status.error:
             self.logger.warning(f'Reconnect failed: {response.status.error_data.__dict__}')
-            self._end_attempt(response.status.error_data, attempt)
+            self._report_failed_attempt(response.status.error_data, attempt)
         elif 't' in response.result:
             cursor = response.result['t']
             timetoken = self.get_success_timetoken(cursor)
@@ -255,7 +255,7 @@ class ReconnectEffect(Effect):
             self.success(timetoken=timetoken, region=region, messages=messages)
         else:
             self.logger.warning(f'Reconnect failed: Invalid response {str(response)}')
-            self.failure(str(response), attempt, self.get_timetoken())
+            self._report_failed_attempt(str(response), attempt)
 
     def stop(self):
         self.logger.debug(f'stop called on {self.__class__.__name__}')

@@ -109,7 +109,7 @@ class AsyncAiohttpRequestHandler(BaseRequestHandler):
             raise
 
         if not options.non_json_response:
-            body = await response.text()
+            body = await response.read()
         else:
             if isinstance(response.content, bytes):
                 body = response.content  # TODO: simplify this logic within the v5 release

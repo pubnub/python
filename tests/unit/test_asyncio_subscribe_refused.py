@@ -26,7 +26,7 @@ SUBSCRIPTION_CHANGED = PNStatusCategory.PNSubscriptionChangedCategory
 OK = 200
 HANG = 'hang'
 DROP = 'drop'
-JSON_ERROR = json.dumps({'status': 400, 'error': True, 'message': 'Any'})
+JSON_ERROR = json.dumps({'status': 400, 'error': True, 'message': 'Any'}).encode()
 
 
 class Server:
@@ -46,7 +46,7 @@ class Server:
             while request_line := await reader.readline():
                 while (await reader.readline()).strip():
                     pass
-                status, body = OK, '{}'
+                status, body = OK, b'{}'
                 if b'/v2/subscribe/' in request_line:
                     answer = self.answers[self.subscribes] if self.subscribes < len(self.answers) else HANG
                     self.subscribes += 1
@@ -56,7 +56,7 @@ class Server:
                     if answer == DROP:
                         return
                     status, body = answer, self.subscribe_body(answer)
-                writer.write(f'HTTP/1.1 {status} Any\r\nContent-Length: {len(body)}\r\n\r\n{body}'.encode())
+                writer.write(f'HTTP/1.1 {status} Any\r\nContent-Length: {len(body)}\r\n\r\n'.encode() + body)
                 await writer.drain()
         except ConnectionError:
             pass
@@ -65,7 +65,7 @@ class Server:
 
     def subscribe_body(self, status):
         if status == OK:
-            return json.dumps({'t': {'t': str(self.subscribes), 'r': 1}, 'm': []})
+            return json.dumps({'t': {'t': str(self.subscribes), 'r': 1}, 'm': []}).encode()
         return self.error_body
 
 
@@ -171,8 +171,10 @@ async def test_refused_retry_of_a_long_poll_is_sent_and_reported_once(refusal):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('handler', [AsyncHttpxRequestHandler, AsyncAiohttpRequestHandler])
-async def test_refusal_without_a_json_body_is_sent_and_reported_once(handler):
-    async with client_of([403, OK], handler=handler, error_body='<html>Forbidden</html>') as client:
+@pytest.mark.parametrize('encoding', ['utf-8', 'latin-1'])
+async def test_refusal_without_a_json_body_is_sent_and_reported_once(handler, encoding):
+    page = '<html>Accès refusé</html>'.encode(encoding)
+    async with client_of([403, OK], handler=handler, error_body=page) as client:
         client.subscribe()
 
         await client.ends_with(subscribes=1, statuses=[CONNECTION_ERROR])

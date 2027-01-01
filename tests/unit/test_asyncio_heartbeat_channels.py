@@ -83,8 +83,8 @@ async def start_client():
         await client.stop()
 
 
-# What brings the heartbeat engine to each state that handles an unsubscribe and that an app can reach, and keeps it
-# there: the outcome of the heartbeats, and the reconnection policy.
+# What brings the heartbeat engine to each state in which it has channels and that an app can reach, and keeps it there:
+# the outcome of the heartbeats, and the reconnection policy.
 ENGINE_STATES = {
     'HeartbeatingState': ('stays open', PNReconnectionPolicy.EXPONENTIAL),
     'HeartbeatCooldownState': ('succeeds', PNReconnectionPolicy.EXPONENTIAL),
@@ -169,6 +169,35 @@ async def test_unsubscribing_from_what_was_added_while_heartbeats_were_off_sends
 
 
 @pytest.mark.asyncio
+async def test_an_idle_engine_sends_the_leave_of_what_was_added_while_heartbeats_were_off(start_client):
+    pubnub = start_client(heartbeat_interval=100)
+    pubnub.subscribe().channels('a').execute()
+    await wait_for_state(pubnub, 'HeartbeatCooldownState')
+    pubnub.config.heartbeat_interval = 0
+    pubnub.subscribe().channels('b').channel_groups('g').execute()
+    pubnub.config.heartbeat_interval = 100
+
+    pubnub.unsubscribe().channels('a').execute()
+    pubnub.unsubscribe().channels('b').channel_groups('g').execute()
+    await wait_until(lambda: len(pubnub._request_handler.leaves) == 2)
+
+    assert pubnub._request_handler.leaves == [('a', ''), ('b', 'g')]
+
+
+@pytest.mark.asyncio
+async def test_an_idle_engine_sends_no_leave_when_leave_events_are_suppressed(start_client):
+    pubnub = start_client()
+    pubnub.config.suppress_leave_events = True
+    pubnub.subscribe().channels('a').execute()
+    pubnub.config.heartbeat_interval = 100
+
+    pubnub.unsubscribe().channels('a').execute()
+    await asyncio.sleep(0.01)
+
+    assert pubnub._request_handler.leaves == []
+
+
+@pytest.mark.asyncio
 async def test_a_stopped_engine_keeps_up_with_what_is_subscribed(start_client):
     pubnub = start_client(heartbeat_interval=100)
     engine = pubnub._subscription_manager.presence_engine
@@ -205,6 +234,41 @@ async def test_subscribing_after_unsubscribing_from_everything_starts_heartbeats
     await wait_until(lambda: len(requests.heartbeats) >= 3)
 
     assert set(requests.heartbeats) == {('c', 'h')}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('policy, retries', [(PNReconnectionPolicy.NONE, None), (PNReconnectionPolicy.EXPONENTIAL, 0)])
+async def test_heartbeats_go_on_without_retries_when_everything_is_replaced_at_once(start_client, policy, retries):
+    pubnub = start_client(heartbeat_interval=0.01)
+    pubnub.config.reconnect_policy = policy
+    pubnub.config.maximum_reconnection_retries = retries
+    requests = pubnub._request_handler
+    pubnub.subscribe().channels('a').execute()
+    await wait_for_state(pubnub, 'HeartbeatCooldownState')
+    requests.heartbeats.clear()
+
+    pubnub.unsubscribe().channels('a').execute()
+    pubnub.subscribe().channels('c').execute()
+    await wait_until(lambda: len(requests.heartbeats) >= 3)
+
+    assert set(requests.heartbeats) == {('c', '')}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('state', ENGINE_STATES)
+async def test_unsubscribing_from_everything_ends_the_heartbeats_in_every_state(start_client, state):
+    pubnub = start_client_for_state(start_client, state)
+    pubnub.subscribe().channels('a').channel_groups('g').execute()
+    await wait_for_state(pubnub, state)
+
+    pubnub.unsubscribe().channels('a').execute()
+    assert await next_heartbeat(pubnub) == (',', 'g')
+    await wait_for_state(pubnub, state)
+    pubnub.unsubscribe().channel_groups('g').execute()
+
+    assert pubnub._subscription_manager.presence_engine.get_state_name() == 'HeartbeatInactiveState'
+    await wait_until(lambda: len(pubnub._request_handler.leaves) == 2)
+    assert pubnub._request_handler.leaves == [('a', ''), (',', 'g')]
 
 
 @pytest.mark.asyncio

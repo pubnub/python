@@ -767,7 +767,8 @@ class HeartbeatInactiveState(PNState):
         super().__init__(context)
 
         self._transitions = {
-            events.HeartbeatJoinedEvent.__name__: self.joined
+            events.HeartbeatJoinedEvent.__name__: self.joined,
+            events.HeartbeatLeftEvent.__name__: self.left
         }
 
     def joined(self, event: events.HeartbeatJoinedEvent, context: PNContext) -> PNTransition:
@@ -778,6 +779,21 @@ class HeartbeatInactiveState(PNState):
         return PNTransition(
             state=HeartbeatingState,
             context=self._context
+        )
+
+    def left(self, event: events.HeartbeatLeftEvent, context: PNContext) -> PNTransition:
+        # The engine is not told of what is subscribed while heartbeats are off. Once they are on, it sends the leave.
+        self._context.update(context)
+
+        invocation = None
+        if not event.suppress_leave:
+            invocation = invocations.HeartbeatLeaveInvocation(channels=event.channels,
+                                                              groups=event.groups)
+
+        return PNTransition(
+            state=HeartbeatInactiveState,
+            context=self._context,
+            invocation=invocation
         )
 
 
@@ -874,7 +890,7 @@ class HeartbeatFailedState(PNState):
                                                               groups=event.groups)
 
         return PNTransition(
-            state=HeartbeatingState,
+            state=HeartbeatingState if self._context.channels or self._context.groups else HeartbeatInactiveState,
             context=self._context,
             invocation=invocation
         )
@@ -999,7 +1015,7 @@ class HeartbeatingState(PNState):
                                                               groups=event.groups)
 
         return PNTransition(
-            state=HeartbeatingState,
+            state=HeartbeatingState if self._context.channels or self._context.groups else HeartbeatInactiveState,
             context=self._context,
             invocation=invocation
         )
@@ -1090,7 +1106,7 @@ class HeartbeatCooldownState(PNState):
                                                               groups=event.groups)
 
         return PNTransition(
-            state=HeartbeatingState,
+            state=HeartbeatingState if self._context.channels or self._context.groups else HeartbeatInactiveState,
             context=self._context,
             invocation=invocation
         )
@@ -1166,7 +1182,7 @@ class HeartbeatReconnectingState(PNState):
                                                               groups=event.groups)
 
         return PNTransition(
-            state=HeartbeatingState,
+            state=HeartbeatingState if self._context.channels or self._context.groups else HeartbeatInactiveState,
             context=self._context,
             invocation=invocation
         )

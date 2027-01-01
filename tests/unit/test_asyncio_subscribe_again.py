@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 
 from pubnub.callbacks import SubscribeCallback
-from pubnub.enums import PNReconnectionPolicy, PNStatusCategory
+from pubnub.enums import PNOperationType, PNReconnectionPolicy, PNStatusCategory
 from pubnub.event_engine import effects
 from pubnub.pubnub_asyncio import PubNubAsyncio
 from tests.helper import pnconf_copy
@@ -24,10 +24,12 @@ SUBSCRIPTION_CHANGED = PNStatusCategory.PNSubscriptionChangedCategory
 class Server:
     """Answers a subscribe from timetoken 0 at once, and holds every other one until `deliver` is called.
 
-    `answers` has the HTTP status for the first subscribes, in order, or HANG for one that is held.
+    `answers` has the HTTP status for the first subscribes, in order, HANG for one that is held, or NO_CURSOR for a
+    200 that does not say where to go on.
     """
 
     HANG = 'hang'
+    NO_CURSOR = 'no cursor'
 
     def __init__(self, answers):
         self.answers = list(answers)
@@ -72,6 +74,8 @@ class Server:
         if status == self.HANG:
             self.held.append(asyncio.get_running_loop().create_future())
             return 200, self.messages_body([await self.held[-1]])
+        if status == self.NO_CURSOR:
+            return 200, {}
         return status, self.messages_body([])
 
     def messages_body(self, messages):
@@ -100,6 +104,25 @@ class Listener(SubscribeCallback):
 
     def presence(self, pubnub, presence):
         pass
+
+
+class RaisingListener(Listener):
+    """Raises once, when it is told of a status of this category or of a message."""
+
+    def __init__(self, raises_on):
+        super().__init__()
+        self.raises_on = raises_on
+
+    def raise_once(self, event):
+        if event == self.raises_on:
+            self.raises_on = None
+            raise ValueError('a mistake in the app')
+
+    def status(self, pubnub, status):
+        self.raise_once(status.category)
+
+    def message(self, pubnub, message):
+        self.raise_once('message')
 
 
 class Client:
@@ -313,6 +336,64 @@ async def test_subscribing_again_after_the_connection_has_failed_for_good_sends_
         client.subscribe(['a'])
 
         await client.has_sent(subscribes=len(answers) + 2)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('raises_on', [CONNECTED, 'message'])
+async def test_subscribing_again_after_a_listener_has_raised_sends_a_request(raises_on):
+    async with client_of() as client:
+        client.pubnub.add_listener(RaisingListener(raises_on))
+        client.subscribe(['a'])
+        if raises_on == 'message':
+            await client.has_sent(subscribes=2)
+            client.server.deliver('any')
+        await asyncio.sleep(0.1)
+        sent = len(client.server.subscribes)
+
+        client.subscribe(['a'])
+
+        await client.has_sent(subscribes=sent + 1)
+
+
+@pytest.mark.asyncio
+async def test_subscribing_again_after_an_answer_without_a_cursor_sends_a_request():
+    async with client_of([200, Server.NO_CURSOR]) as client:
+        await client.has_subscribed({'channels': ['a']})
+
+        client.subscribe(['a'])
+
+        await client.has_sent(subscribes=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['channels', 'groups'])
+async def test_subscribing_again_drops_what_was_left_while_a_retry_waited(kind):
+    with patch.object(effects, 'reconnection_delay', return_value=0.3):
+        async with client_of([200, 500, 200]) as client:
+            client.subscribe(**{kind: ['a', 'b']})
+            await client.has_sent(subscribes=2)
+            client.pubnub.unsubscribe_all()
+            await client.has_sent(subscribes=4)  # the retry and the long poll after it, which still ask for both
+
+            client.subscribe(**{kind: ['a']})
+
+            await client.has_sent(subscribes=5)
+            assert client.server.subscribes[-1][kind] == {'a'}
+
+
+@pytest.mark.asyncio
+async def test_the_status_names_what_is_subscribed():
+    async with client_of() as client:
+        statuses = []
+        client.listener.status = lambda pubnub, status: statuses.append(status)
+        await client.has_subscribed({'channels': ['a', 'b'], 'groups': ['g']})
+
+        client.subscribe(['a'])
+
+        assert statuses[-1].category == SUBSCRIPTION_CHANGED
+        assert statuses[-1].operation == PNOperationType.PNSubscribeOperation
+        assert set(statuses[-1].affected_channels) == {'a', 'b'}
+        assert statuses[-1].affected_groups == ['g']
 
 
 @pytest.mark.asyncio

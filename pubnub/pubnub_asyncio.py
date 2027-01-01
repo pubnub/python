@@ -677,8 +677,9 @@ class EventEngineSubscriptionManager(SubscriptionManager):
                 timetoken=subscribe_operation.timetoken,
                 with_presence=subscribe_operation.presence_enabled
             ))
-        elif self._is_receiving_all_of(subscribe_operation):
+        elif self._long_poll_covers(subscribe_operation):
             # Any event would make the engine replace the long poll, so only the status is reported.
+            logger.debug('Nothing new to subscribe to, the long poll goes on')
             self.event_engine.get_dispatcher().dispatch_effect(invocations.EmitStatusInvocation(
                 PNStatusCategory.PNSubscriptionChangedCategory,
                 operation=PNOperationType.PNSubscribeOperation,
@@ -696,16 +697,17 @@ class EventEngineSubscriptionManager(SubscriptionManager):
                 groups=subscribe_operation.channel_groups_without_presence
             ))
 
-    def _is_receiving_all_of(self, subscribe_operation):
-        """Tell whether the long poll in progress already asks for everything that is subscribed.
+    def _long_poll_covers(self, subscribe_operation):
+        """Tell whether a long poll is running that asks for what is subscribed, and for nothing that was left.
 
-        It can ask for more: with presence on, the engine adds a presence name for each channel and group.
+        It may ask for more presence names than are subscribed, but only for those that the engine would add now too.
         """
         context = self.event_engine.get_context()
-        return (self.event_engine.enabled
-                and self.event_engine.get_state_name() == states.ReceivingState.__name__
+        return (self.event_engine.get_dispatcher().is_running(invocations.ReceiveMessagesInvocation)
                 and set(subscribe_operation.channels) <= set(context.channels)
-                and set(subscribe_operation.channel_groups) <= set(context.groups))
+                <= set(subscribe_operation.channels_with_pressence)
+                and set(subscribe_operation.channel_groups) <= set(context.groups)
+                <= set(subscribe_operation.groups_with_pressence))
 
     def adapt_unsubscribe_builder(self, unsubscribe_operation):
         if not isinstance(unsubscribe_operation, UnsubscribeOperation):

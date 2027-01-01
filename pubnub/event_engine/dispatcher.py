@@ -43,6 +43,11 @@ class Dispatcher:
             self._managed_effects[invocation.cancel_effect].stop()
             del self._managed_effects[invocation.cancel_effect]
 
+    def is_running(self, invocation_class):
+        """Tell whether the effect of this managed invocation has started and has neither ended nor been stopped."""
+        task = getattr(self._managed_effects.get(invocation_class.__name__), 'task', None)
+        return isinstance(task, asyncio.Task) and not task.done()
+
     def stop(self):
         """Stop every running managed effect and return their asyncio tasks.
 

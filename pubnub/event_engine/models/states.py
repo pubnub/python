@@ -811,6 +811,8 @@ class HeartbeatStoppedState(PNState):
         )
 
     def joined(self, event: events.HeartbeatJoinedEvent, context: PNContext) -> PNTransition:
+        self._context.channels = event.channels
+        self._context.groups = event.groups
         self._context.update(context)
 
         return PNTransition(
@@ -821,10 +823,12 @@ class HeartbeatStoppedState(PNState):
     def left(self, event: events.HeartbeatLeftEvent, context: PNContext) -> PNTransition:
         self._context.update(context)
         for channel in event.channels:
-            self._context.channels.remove(channel)
+            if channel in self._context.channels:
+                self._context.channels.remove(channel)
 
         for group in event.groups:
-            self._context.groups.remove(group)
+            if group in self._context.groups:
+                self._context.groups.remove(group)
 
         return PNTransition(
             state=HeartbeatStoppedState,
@@ -845,6 +849,8 @@ class HeartbeatFailedState(PNState):
         }
 
     def joined(self, event: events.HeartbeatJoinedEvent, context: PNContext) -> PNTransition:
+        self._context.channels = event.channels
+        self._context.groups = event.groups
         self._context.update(context)
 
         return PNTransition(
@@ -855,10 +861,12 @@ class HeartbeatFailedState(PNState):
     def left(self, event: events.HeartbeatLeftEvent, context: PNContext) -> PNTransition:
         self._context.update(context)
         for channel in event.channels:
-            self._context.channels.remove(channel)
+            if channel in self._context.channels:
+                self._context.channels.remove(channel)
 
         for group in event.groups:
-            self._context.groups.remove(group)
+            if group in self._context.groups:
+                self._context.groups.remove(group)
 
         invocation = None
         if not event.suppress_leave:
@@ -966,6 +974,8 @@ class HeartbeatingState(PNState):
         )
 
     def joined(self, event: events.HeartbeatJoinedEvent, context: PNContext) -> PNTransition:
+        self._context.channels = event.channels
+        self._context.groups = event.groups
         self._context.update(context)
 
         return PNTransition(
@@ -976,10 +986,12 @@ class HeartbeatingState(PNState):
     def left(self, event: events.HeartbeatLeftEvent, context: PNContext) -> PNTransition:
         self._context.update(context)
         for channel in event.channels:
-            self._context.channels.remove(channel)
+            if channel in self._context.channels:
+                self._context.channels.remove(channel)
 
         for group in event.groups:
-            self._context.groups.remove(group)
+            if group in self._context.groups:
+                self._context.groups.remove(group)
 
         invocation = None
         if not event.suppress_leave:
@@ -1053,6 +1065,8 @@ class HeartbeatCooldownState(PNState):
         )
 
     def joined(self, event: events.HeartbeatJoinedEvent, context: PNContext) -> PNTransition:
+        self._context.channels = event.channels
+        self._context.groups = event.groups
         self._context.update(context)
 
         return PNTransition(
@@ -1127,6 +1141,8 @@ class HeartbeatReconnectingState(PNState):
         )
 
     def joined(self, event: events.HeartbeatJoinedEvent, context: PNContext) -> PNTransition:
+        self._context.channels = event.channels
+        self._context.groups = event.groups
         self._context.update(context)
 
         return PNTransition(
@@ -1137,10 +1153,12 @@ class HeartbeatReconnectingState(PNState):
     def left(self, event: events.HeartbeatLeftEvent, context: PNContext) -> PNTransition:
         self._context.update(context)
         for channel in event.channels:
-            self._context.channels.remove(channel)
+            if channel in self._context.channels:
+                self._context.channels.remove(channel)
 
         for group in event.groups:
-            self._context.groups.remove(group)
+            if group in self._context.groups:
+                self._context.groups.remove(group)
 
         invocation = None
         if not event.suppress_leave:

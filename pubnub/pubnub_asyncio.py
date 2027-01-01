@@ -57,7 +57,7 @@ from asyncio import Event, Queue, Semaphore
 import os
 from httpx import AsyncHTTPTransport
 from pubnub.event_engine.containers import PresenceStateContainer
-from pubnub.event_engine.models import events, states
+from pubnub.event_engine.models import events, invocations, states
 
 from pubnub.models.consumer.common import PNStatus
 from pubnub.models.consumer.pn_error_data import PNErrorData
@@ -671,24 +671,41 @@ class EventEngineSubscriptionManager(SubscriptionManager):
             raise PubNubException('Invalid Subscribe Operation')
 
         if subscribe_operation.timetoken:
-            subscription_event = events.SubscriptionRestoredEvent(
+            self.event_engine.trigger(events.SubscriptionRestoredEvent(
                 channels=subscribe_operation.channels_with_pressence,
                 groups=subscribe_operation.groups_with_pressence,
                 timetoken=subscribe_operation.timetoken,
                 with_presence=subscribe_operation.presence_enabled
-            )
+            ))
+        elif self._is_receiving_all_of(subscribe_operation):
+            # Any event would make the engine replace the long poll, so only the status is reported.
+            self.event_engine.get_dispatcher().dispatch_effect(invocations.EmitStatusInvocation(
+                PNStatusCategory.PNSubscriptionChangedCategory,
+                operation=PNOperationType.PNSubscribeOperation,
+                context=self.event_engine.get_context()
+            ))
         else:
-            subscription_event = events.SubscriptionChangedEvent(
+            self.event_engine.trigger(events.SubscriptionChangedEvent(
                 channels=subscribe_operation.channels_with_pressence,
                 groups=subscribe_operation.groups_with_pressence,
                 with_presence=subscribe_operation.presence_enabled
-            )
-        self.event_engine.trigger(subscription_event)
+            ))
         if self._pubnub.config.enable_presence_heartbeat and self._pubnub.config._heartbeat_interval > 0:
             self.presence_engine.trigger(events.HeartbeatJoinedEvent(
                 channels=subscribe_operation.channels_without_presence,
                 groups=subscribe_operation.channel_groups_without_presence
             ))
+
+    def _is_receiving_all_of(self, subscribe_operation):
+        """Tell whether the long poll in progress already asks for everything that is subscribed.
+
+        It can ask for more: with presence on, the engine adds a presence name for each channel and group.
+        """
+        context = self.event_engine.get_context()
+        return (self.event_engine.enabled
+                and self.event_engine.get_state_name() == states.ReceivingState.__name__
+                and set(subscribe_operation.channels) <= set(context.channels)
+                and set(subscribe_operation.channel_groups) <= set(context.groups))
 
     def adapt_unsubscribe_builder(self, unsubscribe_operation):
         if not isinstance(unsubscribe_operation, UnsubscribeOperation):

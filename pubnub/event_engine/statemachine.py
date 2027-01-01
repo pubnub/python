@@ -107,5 +107,9 @@ class StateMachine:
         return self._dispatcher.stop()
 
     @property
+    def enabled(self):
+        return self._enabled
+
+    @property
     def name(self):
         return self._name

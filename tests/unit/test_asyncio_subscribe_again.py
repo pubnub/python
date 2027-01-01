@@ -81,6 +81,9 @@ class Server:
     def messages_body(self, messages):
         return {'t': {'t': str(100 + len(self.subscribes)), 'r': 1}, 'm': messages}
 
+    def has_long_poll(self):
+        return bool(self.held) and not self.held[-1].done()
+
     def deliver(self, text, channel='my_channel'):
         """Answers the newest long poll with a message."""
         self.held[-1].set_result({'a': '1', 'f': 0, 'i': 'someone', 'k': 'sub', 'c': channel, 'b': channel, 'd': text,
@@ -339,20 +342,23 @@ async def test_subscribing_again_after_the_connection_has_failed_for_good_sends_
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('raises_on', [CONNECTED, 'message'])
-async def test_subscribing_again_after_a_listener_has_raised_sends_a_request(raises_on):
+@pytest.mark.parametrize('raises_on', [CONNECTED, 'message'], ids=['status', 'message'])
+async def test_subscribing_again_after_a_listener_has_raised_brings_messages_back(raises_on):
     async with client_of() as client:
         client.pubnub.add_listener(RaisingListener(raises_on))
         client.subscribe(['a'])
-        if raises_on == 'message':
-            await client.has_sent(subscribes=2)
-            client.server.deliver('any')
         await asyncio.sleep(0.1)
-        sent = len(client.server.subscribes)
+        if raises_on == 'message':
+            client.server.deliver('the listener raises')
+            await asyncio.sleep(0.1)
+        client.listener.messages.clear()
 
         client.subscribe(['a'])
+        await asyncio.sleep(0.1)
 
-        await client.has_sent(subscribes=sent + 1)
+        assert client.server.has_long_poll(), client.server.subscribes
+        client.server.deliver('back again')
+        await client.has_received(['back again'])
 
 
 @pytest.mark.asyncio

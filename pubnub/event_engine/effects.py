@@ -65,7 +65,7 @@ class HandshakeEffect(Effect):
     def run(self):
         channels = self.invocation.channels
         groups = self.invocation.groups
-        tt = self.invocation.timetoken or 0
+        tt = int(self.invocation.timetoken or 0)
         if hasattr(self.pubnub, 'event_loop'):
             self.stop_event = self.get_new_stop_event()
             self.run_async(self.handshake_async(channels=channels,

@@ -125,7 +125,6 @@ class HandshakingState(PNState):
         self._context.channels = event.channels
         self._context.groups = event.groups
         self._context.with_presence = event.with_presence
-        self._context.timetoken = 0
 
         return PNTransition(
             state=HandshakingState,
@@ -145,12 +144,11 @@ class HandshakingState(PNState):
         self._context.channels = event.channels
         self._context.groups = event.groups
         self._context.with_presence = event.with_presence
+        self._context.timetoken = event.timetoken
         self._context.region = event.region
-        if self._context.timetoken == 0:
-            self._context.timetoken = event.timetoken
 
         return PNTransition(
-            state=ReceivingState,
+            state=HandshakingState,
             context=self._context
         )
 
@@ -219,6 +217,7 @@ class HandshakeReconnectingState(PNState):
             events.SubscriptionRestoredEvent.__name__: self.subscription_restored,
             events.HandshakeReconnectFailureEvent.__name__: self.handshake_reconnect,
             events.SubscriptionChangedEvent.__name__: self.subscription_changed,
+            events.UnsubscribeAllEvent.__name__: self.unsubscribe_all,
         }
 
     def on_enter(self, context: Union[None, PNContext]):
@@ -250,7 +249,6 @@ class HandshakeReconnectingState(PNState):
         self._context.channels = event.channels
         self._context.groups = event.groups
         self._context.with_presence = event.with_presence
-        self._context.timetoken = 0
 
         return PNTransition(
             state=HandshakeReconnectingState,
@@ -304,7 +302,7 @@ class HandshakeReconnectingState(PNState):
         self._context.region = event.region
 
         return PNTransition(
-            state=ReceivingState,
+            state=HandshakingState,
             context=self._context
         )
 
@@ -317,6 +315,19 @@ class HandshakeReconnectingState(PNState):
             state=ReceivingState,
             context=self._context,
             invocation=invocations.EmitStatusInvocation(PNStatusCategory.PNConnectedCategory, )
+        )
+
+    def unsubscribe_all(self, event: events.UnsubscribeAllEvent, context: PNContext) -> PNTransition:
+        self._context.update(context)
+        self._context.timetoken = 0
+        self._context.region = None
+        self._context.attempt = 0
+        self._context.channels = []
+        self._context.groups = []
+
+        return PNTransition(
+            state=UnsubscribedState,
+            context=self._context
         )
 
 
@@ -335,7 +346,6 @@ class HandshakeFailedState(PNState):
         self._context.channels = event.channels
         self._context.groups = event.groups
         self._context.with_presence = event.with_presence
-        self._context.timetoken = 0
 
         return PNTransition(
             state=HandshakingState,
@@ -362,7 +372,7 @@ class HandshakeFailedState(PNState):
         self._context.region = event.region
 
         return PNTransition(
-            state=ReceivingState,
+            state=HandshakingState,
             context=self._context
         )
 
@@ -550,6 +560,7 @@ class ReceiveReconnectingState(PNState):
             events.ReceiveReconnectGiveupEvent.__name__: self.give_up,
             events.ReceiveReconnectSuccessEvent.__name__: self.reconnect_success,
             events.SubscriptionRestoredEvent.__name__: self.subscription_restored,
+            events.UnsubscribeAllEvent.__name__: self.unsubscribe_all,
         }
 
     def on_enter(self, context: Union[None, PNContext]):
@@ -639,6 +650,27 @@ class ReceiveReconnectingState(PNState):
             context=self._context
         )
 
+    def unsubscribe_all(self, event: events.UnsubscribeAllEvent, context: PNContext) -> PNTransition:
+        self._context.update(context)
+        self._context.timetoken = 0
+        self._context.region = None
+        self._context.attempt = 0
+        self._context.channels = []
+        self._context.groups = []
+
+        return PNTransition(
+            state=UnsubscribedState,
+            context=self._context,
+            invocation=[
+                invocations.EmitStatusInvocation(PNStatusCategory.PNDisconnectedCategory,
+                                                 operation=PNOperationType.PNSubscribeOperation,
+                                                 context=self._context),
+                invocations.EmitStatusInvocation(PNStatusCategory.PNAcknowledgmentCategory,
+                                                 operation=PNOperationType.PNSubscribeOperation,
+                                                 context=self._context),
+            ]
+        )
+
 
 class ReceiveFailedState(PNState):
     def __init__(self, context: PNContext) -> None:
@@ -664,14 +696,11 @@ class ReceiveFailedState(PNState):
         self._context.channels = event.channels
         self._context.groups = event.groups
         self._context.with_presence = event.with_presence
-        self._context.timetoken = 0
 
+        # The timetoken stays, so that messages published since the connection was lost are delivered.
         return PNTransition(
-            state=ReceivingState,
-            context=self._context,
-            invocation=invocations.EmitStatusInvocation(PNStatusCategory.PNSubscriptionChangedCategory,
-                                                        operation=PNOperationType.PNSubscribeOperation,
-                                                        context=self._context)
+            state=HandshakingState,
+            context=self._context
         )
 
     def reconnect(self, event: events.ReconnectEvent, context: PNContext) -> PNTransition:
@@ -691,7 +720,7 @@ class ReceiveFailedState(PNState):
         self._context.region = event.region
 
         return PNTransition(
-            state=ReceivingState,
+            state=HandshakingState,
             context=self._context
         )
 
